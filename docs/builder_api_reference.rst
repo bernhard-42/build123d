@@ -6,6 +6,12 @@ Builder Common API Reference
 
 The following are common to all the builders.
 
+**********
+Attributes
+**********
+
+.. autoattribute:: build_common::Builder.label
+
 ****************
 Selector Methods
 ****************
@@ -24,6 +30,7 @@ Enums
 
 .. autoclass:: Align
 .. autoclass:: CenterOf
+.. autoclass:: Convexity
 .. autoclass:: FontStyle
 .. autoclass:: GeomType
 .. autoclass:: Keep
