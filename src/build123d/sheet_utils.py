@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from math import degrees, radians
+from math import acos, degrees, radians
 from typing import TYPE_CHECKING, Generic, NamedTuple, TypeVar
 
 import nanocct.GeomAbs as ga
@@ -132,7 +132,8 @@ class UnfoldedFace:
         neutral_radius (float): the radius the bend was developed at. 0 for
             a flat.
         bend_line (Edge | None): the centre line of the strip, on the flat
-            pattern. None for a flat.
+            pattern, spanning the material from end to end; a hole across the
+            bend does not interrupt it. None for a flat.
         up (bool): the bend folds toward +Z of the flat pattern. False for a
             flat.
     """
@@ -167,6 +168,12 @@ class UnfoldOutput(NamedTuple):
 # on one another, which neither a surface nor a solid can represent. See the
 # hem documentation for what this looks like on the finished part.
 MIN_BEND_RADIUS = 1e-3
+
+# How far from parallel the normals of two faces may be at their shared edge
+# before the fold between them counts as a kink rather than a tangent join:
+# the length of the normals' cross product, the sine of the angle between
+# them, so about 0.006 degrees.
+TANGENT_TOLERANCE = 1e-4
 
 
 @dataclass(frozen=True)
@@ -663,17 +670,28 @@ def _unfolded_face(
 
     # the strip was developed with x the arc length at the development radius
     # and y the distance along the bend, then placed; its centre line is the
-    # mid-angle line of the cylinder, clipped to the strip where its ends are
-    # not square
+    # mid-angle line of the cylinder. The line is one physical bend line, so
+    # it spans the material from the first point it meets to the last: ends
+    # that are not square or are notched are trimmed, while a hole across the
+    # bend interrupts the strip but not the line
     u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(source_face)
     x_middle = neutral * (u_min + u_max) / 2
     bend_line = Edge.make_line((x_middle, v_min, 0), (x_middle, v_max, 0)).moved(
         placed.placement
     )
-    clipped = bend_line.intersect(Face(placed.face))
-    pieces = clipped.edges() if clipped is not None else []
-    if len(pieces) == 1:
-        bend_line = pieces[0]
+    on_material = bend_line.intersect(Face(placed.face))
+    pieces = on_material.edges() if on_material is not None else []
+    if pieces:
+        start = bend_line.position_at(0)
+        along = (bend_line.position_at(1) - start).normalized()
+        reach = [
+            (piece.position_at(t) - start).dot(along)
+            for piece in pieces
+            for t in (0, 1)
+        ]
+        bend_line = Edge.make_line(
+            start + along * min(reach), start + along * max(reach)
+        )
 
     return UnfoldedFace(
         sheet_face=sheet_face,
@@ -683,6 +701,39 @@ def _unfolded_face(
         neutral_radius=neutral,
         bend_line=bend_line,
         up=_folds_up(sheet_face, placed),
+    )
+
+
+def _require_tangent(edge: TopoDS_Edge, first: TopoDS_Face, second: TopoDS_Face):
+    """Refuse a fold with no bend in it.
+
+    Unfolding develops bends; two faces meeting along an edge at an angle,
+    with no cylindrical bend between them, would be hinged there and the
+    pattern would come out short by the allowance a real bend consumes, with
+    no bend recorded for the fold. The faces' normals at the edge must be
+    parallel, in either orientation: a flat meeting a flat is a sharp fold,
+    a flat leaving a bend before its tangent is the same fold hidden in a
+    bend that stops short.
+
+    Raises:
+        ValueError: the faces meet at an angle along the edge
+    """
+    from build123d.topology.two_d import Face  # pylint: disable=import-outside-toplevel
+
+    middle = Edge(edge).position_at(0.5)
+    kinds = [Face(face).geom_type for face in (first, second)]
+    normals = [Face(face).normal_at(middle) for face in (first, second)]
+    if normals[0].cross(normals[1]).length < TANGENT_TOLERANCE:
+        return
+    angle = degrees(acos(min(1.0, abs(normals[0].dot(normals[1])))))
+    at = tuple(round(coordinate, 3) for coordinate in middle)
+    if all(kind == GeomType.PLANE for kind in kinds):
+        what = f"joins two flats at {angle:.4g}\u00b0 with no bend between them"
+    else:
+        what = f"joins a flat to a bend {angle:.4g}\u00b0 off its tangent"
+    raise ValueError(
+        f"unfold develops bends, and the edge at {at} {what}: give the fold "
+        "a bend radius"
     )
 
 
@@ -736,6 +787,7 @@ def _unfold_shell(
         if len(connected_faces) > 2:
             raise ValueError("unfold doesn't support non-manifold edges")
         if len(connected_faces) == 2:
+            _require_tangent(edge, connected_faces[0], connected_faces[1])
             first_key, second_key = (hash(face) for face in connected_faces)
             adjacency[first_key].append((second_key, edge))
             adjacency[second_key].append((first_key, edge))
@@ -769,7 +821,9 @@ def _unfold_shell(
                 for parent_point, child_point in zip(parent_points, child_points)
             ):
                 raise ValueError(
-                    "The sheet contains a cycle that requires a cut before unfolding"
+                    "The sheet contains a cycle that requires a cut before "
+                    "unfolding. Faces that meet along an edge are sewn "
+                    "together, so walls touching at a corner close one."
                 )
 
     if len(placed) != len(source_faces):

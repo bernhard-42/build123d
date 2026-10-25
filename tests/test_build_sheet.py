@@ -988,8 +988,8 @@ class TestFlange(unittest.TestCase):
                 flange(edge, length=5, gaps=(1,))
             with self.assertRaisesRegex(ValueError, "pair of numbers"):
                 flange(edge, length=5, gaps=(1, "2"))
-            with self.assertRaisesRegex(ValueError, "can't be negative"):
-                flange(edge, length=5, gaps=(-1, 0))
+            # a negative gap extends the bend past the edge, so it is allowed
+            self.assertEqual(len(flange(edge, length=5, gaps=(-1, 0)).faces()), 3)
 
         with self.assertRaises(ValueError):
             flange([], length=5, sheet_parameters=SheetMetalParameters(thickness=1))
@@ -1102,6 +1102,84 @@ class TestFlange(unittest.TestCase):
         for face in mitered:
             self.assertAlmostEqual(face.area, mitered[0].area, 5)
         self.assertTrue(bs.sheet.is_valid)
+
+
+class TestFlangeNegativeGaps(unittest.TestCase):
+    """A negative gap extends the bend and wall past the end of the edge"""
+
+    @staticmethod
+    def box(gaps, relieve=True):
+        with BuildSheet(thickness=1.5, bend_radius=1.5) as bs:
+            with BuildSketch():
+                Rectangle(100, 100)
+            flange(bs.rims(), 40, gaps=gaps)
+            if relieve:
+                corners = (
+                    bs.flats().filter_by(Axis.Z).vertices().filter_by(Convexity.CONVEX)
+                )
+                corner_relief(corners, relief_type=ReliefType.ROUND, radius=5)
+        return bs
+
+    def test_a_wall_can_overhang_its_edge(self):
+        with BuildSheet(thickness=1.5, bend_radius=1.5) as bs:
+            with BuildSketch():
+                Rectangle(100, 100)
+            flange(bs.rims().sort_by(Axis.X)[-1], 40, gaps=-10)
+            flat, _ = unfold()
+        wall = bs.sheet.flats().sort_by(Axis.X)[-1]
+        self.assertEqual(len(bs.sheet.faces()), 3)
+        self.assertTrue(bs.sheet.is_valid)
+        self.assertAlmostEqual(wall.bounding_box().size.Y, 120, 5)
+        self.assertTrue(flat.is_valid)
+
+    def test_a_closed_corner_with_a_clearance_and_a_relief(self):
+        """Walls reaching to within a clearance of each other, the bends
+        cleared by the relief, make a valid sheet that unfolds and thickens"""
+        bs = self.box(gaps=-1.3)
+        sheet = bs.sheet
+        self.assertEqual(len(sheet.faces()), 9)
+        self.assertTrue(sheet.is_valid)
+        walls = sheet.flats().filter_by(Axis.Z, reverse=True)
+        plus_x, plus_y = walls.sort_by(Axis.X)[-1], walls.sort_by(Axis.Y)[-1]
+        self.assertAlmostEqual(plus_x.bounding_box().max.Y, 51.3, 5)
+        # each wall stops 0.2 short of the other, so the ends are a diagonal apart
+        self.assertAlmostEqual(plus_x.distance_to(plus_y), 0.2 * sqrt(2), 5)
+        bends = sheet.faces().filter_by(GeomType.CYLINDER)
+        self.assertEqual(
+            len(bends.sort_by(Axis.X)[-1].intersect(bends.sort_by(Axis.Y)[-1]).edges()),
+            0,
+        )
+        flat, _ = sheet.unfold(bs.sheet_parameters)
+        self.assertTrue(flat.is_valid)
+        with BuildPart() as bp:
+            with BuildSheet(thickness=1.5, bend_radius=1.5) as inner:
+                with BuildSketch():
+                    Rectangle(100, 100)
+                flange(inner.rims(), 40, gaps=-1.3)
+                corners = (
+                    inner.flats()
+                    .filter_by(Axis.Z)
+                    .vertices()
+                    .filter_by(Convexity.CONVEX)
+                )
+                corner_relief(corners, relief_type=ReliefType.ROUND, radius=5)
+            thicken()
+        self.assertTrue(bp.part.is_valid)
+        self.assertEqual(len(bp.part.solids()), 1)
+
+    def test_walls_that_touch_close_the_sheet(self):
+        """At exactly the radius the walls meet and are sewn together into a
+        sharp corner with no bend in it, which the unfold refuses"""
+        bs = self.box(gaps=-1.5)
+        with self.assertRaisesRegex(ValueError, "joins two flats at 90° with no bend"):
+            bs.sheet.unfold(bs.sheet_parameters)
+
+    def test_a_set_back_bend_still_refuses_a_negative_gap(self):
+        with BuildSheet(thickness=1.5, bend_radius=1.5) as bs:
+            with BuildSketch():
+                Rectangle(100, 100)
+            with self.assertRaisesRegex(ValueError, "leave gaps wider"):
+                flange(bs.rims(), 40, gaps=-1, position=BendPosition.MATERIAL_INSIDE)
 
 
 class TestFlangePosition(unittest.TestCase):
@@ -1886,6 +1964,75 @@ class TestUnfoldFaceMap(unittest.TestCase):
         self.assertAlmostEqual(record.inside_radius, 2, 5)
         self.assertAlmostEqual(record.neutral_radius, 2, 5)
 
+    def test_the_bend_line_spans_the_material_and_crosses_holes(self):
+        """The bend line is one physical line: it ends where the strip's
+        material ends, square or not, and a hole across the bend interrupts
+        the strip but not the line"""
+
+        def bend_record(cutter=None, position=BendPosition.BEND_OUTSIDE, outline=None):
+            with BuildSheet(thickness=1, bend_radius=10) as bs:
+                with BuildSketch():
+                    if outline is None:
+                        Rectangle(40, 30)
+                    else:
+                        outline()
+                flange(bs.rims().sort_by(Axis.Y)[0], length=10, position=position)
+                if cutter is not None:
+                    cutter()
+                flat, face_map = unfold()
+            (strip,) = [f for f in flat.faces() if face_map[f].is_bend]
+            return strip, face_map[strip].bend_line
+
+        # the bend is on the -Y edge at y=-15, its arc centred at (x, -15, 10);
+        # a cylinder at 45 degrees through the arc cuts a hole in the 40 wide
+        # strip. It is placed a little off the arc's middle so that its own
+        # seam edge does not land on the bend's mid-line and split the face
+        def one_hole():
+            with Locations(Pos(0, -22.4, 2.6)):
+                Cylinder(3, 40, rotation=(45, 0, 0), mode=Mode.SUBTRACT)
+
+        def two_holes():
+            with Locations(Pos(-8, -22.4, 2.6), Pos(8, -22.4, 2.6)):
+                Cylinder(2.5, 40, rotation=(45, 0, 0), mode=Mode.SUBTRACT)
+
+        def end_notch():
+            with Locations(Pos(19, -22.4, 2.6)):
+                Cylinder(3, 40, rotation=(45, 0, 0), mode=Mode.SUBTRACT)
+
+        strip, line = bend_record()
+        self.assertAlmostEqual(line.length, 40, 5)
+
+        for name, cutter, holes in (
+            ("one hole", one_hole, 1),
+            ("two holes", two_holes, 2),
+        ):
+            with self.subTest(name):
+                strip, line = bend_record(cutter)
+                self.assertEqual(len(strip.inner_wires()), holes)
+                self.assertIsInstance(line, Edge)
+                # the line still runs the full width, over the holes
+                self.assertAlmostEqual(line.length, 40, 5)
+                self.assertGreater(len(line.intersect(strip).edges()), holes)
+                for t in (0, 1):
+                    self.assertLess(strip.distance_to(line.position_at(t)), 1e-6)
+
+        strip, line = bend_record(end_notch)
+        self.assertEqual(len(strip.inner_wires()), 0)
+        self.assertLess(line.length, 40 - 2)  # stops at the notch
+        for t in (0, 1):
+            self.assertLess(strip.distance_to(line.position_at(t)), 1e-6)
+
+        # a set-back bend takes its strip out of a trapezoid, so the strip's
+        # ends are oblique and the line is shorter than the cylinder's span
+        strip, line = bend_record(
+            position=BendPosition.MATERIAL_INSIDE,
+            outline=lambda: Trapezoid(40, 30, 60),
+        )
+        self.assertLess(line.length, 40)
+        self.assertGreater(line.length, 36)
+        for t in (0, 1):
+            self.assertLess(strip.distance_to(line.position_at(t)), 1e-6)
+
 
 class TestBendOutline(unittest.TestCase):
     """The strip a bend consumes rolls up with whatever the blank's outline does
@@ -2320,6 +2467,74 @@ def sheet_parameters(surface: SheetSurface) -> SheetMetalParameters:
 
 
 class TestUnfold(unittest.TestCase):
+    def test_a_sharp_fold_is_refused(self):
+        """#1528: two flats meeting at an angle with no bend between them
+        would be hinged at their edge and the pattern cut short"""
+        base = Face.make_rect(30, 40).moved(Pos(15, 0, 0))
+        wall = Face.make_rect(40, 25, Plane.YZ).moved(Pos(0, 0, 12.5))
+        sheet = Shell([base, wall])
+        with self.assertRaisesRegex(
+            ValueError, r"edge at \(0.0, 0.0, 0.0\) joins two flats at 90° with no bend"
+        ):
+            unfold(sheet, SheetMetalParameters(thickness=1.5, k_factor=0.4))
+
+        with BuildPart() as bracket:
+            Box(30, 40, 1.5, align=(Align.MIN, Align.CENTER, Align.MIN))
+            Box(1.5, 40, 25, align=(Align.MIN, Align.CENTER, Align.MIN))
+        surface, _, thickness = sheet_shells(bracket.part)
+        with self.assertRaisesRegex(ValueError, "give the fold a bend radius"):
+            unfold(
+                surface,
+                SheetMetalParameters(
+                    thickness=thickness, sheet_surface=SheetSurface.INSIDE
+                ),
+            )
+
+    def test_a_wall_leaving_its_bend_early_is_refused(self):
+        """#1528: an L whose wall leaves the bend 15° short of its tangent
+        folds through the missing angle at the wall's edge"""
+        with BuildPart() as part:
+            with BuildSketch(Plane.XZ):
+                with BuildLine():
+                    Line((-30, 0), (0, 0))
+                    arc = CenterArc((0, 2), 2, 270, 90)
+                    turn = radians(90 - 15)
+                    Line(arc @ 1, (arc @ 1) + Vector(cos(turn), sin(turn)) * 25)
+                    offset(amount=1.5, side=Side.RIGHT)
+                make_face()
+            extrude(amount=20, both=True)
+        surface, _, thickness = sheet_shells(part.part)
+        with self.assertRaisesRegex(ValueError, "joins a flat to a bend 11.33° off"):
+            unfold(
+                surface,
+                SheetMetalParameters(
+                    thickness=thickness, k_factor=0.4, sheet_surface=SheetSurface.INSIDE
+                ),
+            )
+
+    def test_a_tangent_wall_still_unfolds(self):
+        """The same L with the wall leaving at the tangent is a plain bend"""
+        with BuildPart() as part:
+            with BuildSketch(Plane.XZ):
+                with BuildLine():
+                    Line((-30, 0), (0, 0))
+                    arc = CenterArc((0, 2), 2, 270, 90)
+                    Line(arc @ 1, (arc @ 1) + Vector(0, 25))
+                    offset(amount=1.5, side=Side.RIGHT)
+                make_face()
+            extrude(amount=20, both=True)
+        surface, _, thickness = sheet_shells(part.part)
+        flat, face_map = unfold(
+            surface,
+            SheetMetalParameters(
+                thickness=thickness, k_factor=0.4, sheet_surface=SheetSurface.INSIDE
+            ),
+        )
+        self.assertEqual(sum(face_map[f].is_bend for f in flat.faces()), 1)
+        self.assertAlmostEqual(
+            flat.bounding_box().size.X, 30 + 25 + radians(90) * 2.6, 4
+        )
+
     def test_geometric_and_neutral_axis_development(self):
         """All reference surfaces produce the same neutral development, and so
         do both bend directions: the neutral fibre is k*t from the inside of the
@@ -2937,6 +3152,57 @@ class TestCornerRelief(unittest.TestCase):
         self.assertAlmostEqual(
             sheet.area - result.area, quarter * (1 + 2 * self.SCALE), 5
         )
+
+    def test_relief_carries_on_into_the_flanges(self):
+        """A relief wide enough to pass through a bend is still a hole on the
+        blank, so it carries on into the flange beyond the bend rather than
+        stopping at the bend's far tangent line."""
+        sheet = self.two_flange_sheet().sheet_local
+        walls = sheet.faces().filter_by(GeomType.PLANE).sort_by(SortBy.AREA)[:2]
+        result = corner_relief(
+            self.shared_corner(sheet),
+            ReliefType.ROUND,
+            radius=6.0,
+            sheet_parameters=self.PARAMETERS,
+        )
+        self.assertTrue(result.is_valid)
+        self.assertAlmostEqual(self.blank_removed(sheet, result), 0.75 * pi * 6**2, 4)
+        after = result.faces().filter_by(GeomType.PLANE).sort_by(SortBy.AREA)[:2]
+        for wall, cut in zip(walls, after):
+            self.assertLess(cut.area, wall.area - 1.0)
+
+    def test_bends_of_different_width(self):
+        """A shallow bend is narrower on the blank than a right-angle one, so
+        a small relief may pass through one bend and not the other; each
+        flange is cut from where its own bend ends."""
+        sheet = flange(
+            Rectangle(60, 40).edges().sort_by(Axis.X)[0],
+            length=15,
+            angle=45,
+            sheet_parameters=self.PARAMETERS,
+        )
+        sheet = flange(
+            sheet.flats().sort_by(Axis.Z)[0].edges().sort_by(Axis.Y)[0],
+            length=15,
+            angle=90,
+            sheet_parameters=self.PARAMETERS,
+        )
+        corner = min(
+            sheet.flats().sort_by(Axis.Z)[0].vertices(),
+            key=lambda vertex: (Vector(vertex) - Vector(-30, -20, 0)).length,
+        )
+        for radius in (1.0, 2.0, 3.0):
+            with self.subTest(radius=radius):
+                result = corner_relief(
+                    corner,
+                    ReliefType.ROUND,
+                    radius=radius,
+                    sheet_parameters=self.PARAMETERS,
+                )
+                self.assertTrue(result.is_valid)
+                self.assertAlmostEqual(
+                    self.blank_removed(sheet, result), 0.75 * pi * radius**2, 4
+                )
 
     def test_square_removes_three_quarters_of_a_square(self):
         sheet = self.two_flange_sheet().sheet_local

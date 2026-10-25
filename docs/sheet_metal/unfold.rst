@@ -72,7 +72,9 @@ pattern, and each entry is an :class:`~sheet_utils.UnfoldedFace`:
 * ``is_bend`` - whether that face was a cylinder
 * ``angle``, ``inside_radius``, ``neutral_radius`` - the bend to put back,
   and the radius its strip's width was taken at
-* ``bend_line`` - the centre line of the strip, on the pattern
+* ``bend_line`` - the centre line of the strip, on the pattern, from the first
+  point it meets material to the last; a hole across the bend does not
+  interrupt it
 * ``up`` - the bend folds toward +Z as the blank lies on ``Plane.XY``
 
 The lookup is by the face's underlying kernel shape, so it still answers
@@ -107,6 +109,17 @@ What it refuses
 * No sheet: a bare ``unfold()`` outside any ``BuildSheet``.
 * Missing parameters in Algebra mode, or parameters given inside a
   ``BuildSheet``.
+* A fold with no bend in it: two faces meeting along an edge at an angle,
+  two flats at a sharp corner or a wall leaving its bend before the tangent.
+  Unfolding develops bends, and hinging such a fold would cut the pattern
+  short by the allowance a real bend consumes and record no bend for it. The
+  error names the edge and the angle; give the fold a bend radius. A sheet
+  from ``BuildSheet`` never has one, since every bend gets a radius, but a
+  bracket modelled as two boxes and taken apart with ``sheet_shells`` does.
+* A sheet closed into a loop, which has nowhere to start: a tube, or walls
+  that touch at a corner and were sewn together. It needs a cut first.
+* A surface other than a plane or a cylinder, or a sheet with no planar face
+  at all.
 
 *******
 Related
