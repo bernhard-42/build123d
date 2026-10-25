@@ -21,7 +21,9 @@ jobs:
         include:
           - python-version: "3.12"
             os: ubuntu-latest
-          - python-version: "3.15"
+          # 3.15.1, not 3.15: copy.deepcopy in 3.15.0 treats a None memo entry as "not copied"
+          # (fixed in 3.15.1, python/cpython#159255), which breaks Compound._global_elements
+          - python-version: "3.15.1"
             os: ubuntu-latest
 
     runs-on: ${{ matrix.os }}
@@ -31,7 +33,7 @@ jobs:
           persist-credentials: false
       # threejs-materials pins pillow 12.2, which has no cp315 wheels: build it
       - name: pillow build dependencies (Python 3.15)
-        if: matrix.python-version == '3.15'
+        if: startsWith(matrix.python-version, '3.15')
         run: sudo apt-get update && sudo apt-get install -y libjpeg-dev zlib1g-dev
       - uses: ./.github/actions/setup/
         with:
