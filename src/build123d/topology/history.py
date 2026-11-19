@@ -47,7 +47,6 @@ from nanocct.BRepTools import BRepTools_History
 # OCCT #1541 workaround; back to nanocct.ShapeUpgrade once OCCT is fixed
 from nanocct.AddOns.ShapeClean import ShapeUpgrade_UnifySameDomain
 from nanocct.TopExp import TopExp
-from nanocct.TopLoc import TopLoc_Location
 from nanocct.TopoDS import TopoDS_Shape
 from nanocct.NCollection import (
     NCollection_DataMap,
@@ -208,16 +207,20 @@ class ShapeHistory:
     def from_relocation(cls, before: TopoDS_Shape, after: TopoDS_Shape) -> ShapeHistory:
         """The record of moving a shape: each sub-shape modified into its moved self.
 
-        A move keeps every TShape and changes only Locations, so the pairing is
-        by TShape. Sub-shapes whose Location did not change are left untouched.
+        A move keeps every TShape and changes the root Location. Normalize each
+        child by its root Location so repeated instances keep their relative
+        placements. Sub-shapes whose Location did not change are left untouched.
         """
         history = cls(before=[before])
-        identity = TopLoc_Location()
+        before_location = before.Location()
+        after_location = after.Location()
+        before_to_local = before_location.Inverted()
+        after_to_local = after_location.Inverted()
         placed = NCollection_DataMap[TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher]()
         for sub in tracked_subshapes([after]):
-            placed.Bind(sub.Located(identity), sub)
+            placed.Bind(sub.Moved(after_to_local), sub)
         for sub in tracked_subshapes([before]):
-            key = sub.Located(identity)
+            key = sub.Moved(before_to_local)
             if placed.IsBound(key):
                 moved = placed.Find(key)
                 if not moved.IsSame(sub):

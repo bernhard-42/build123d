@@ -32,11 +32,13 @@ license:
 import os
 import re
 import unicodedata
+from io import BytesIO, StringIO
 from os import PathLike, fsdecode
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import BinaryIO, Literal, TextIO, cast
 
 import svgpathtools
+from nanocct.BinTools import BinTools
 from nanocct.Bnd import Bnd_Box
 from nanocct.BRep import BRep_Builder
 from nanocct.BRepBndLib import BRepBndLib
@@ -44,7 +46,9 @@ from nanocct.BRepTools import BRepTools
 from nanocct.gp import gp_Trsf
 from nanocct.Quantity import Quantity_ColorRGBA
 from nanocct.RWStl import RWStl
+from nanocct.Standard import Standard_Failure
 from nanocct.STEPCAFControl import STEPCAFControl_Reader
+from nanocct.Storage import Storage_StreamReadError
 from nanocct.TCollection import TCollection_AsciiString, TCollection_ExtendedString
 from nanocct.TDataStd import TDataStd_Name
 from nanocct.NCollection import NCollection_Sequence
@@ -105,11 +109,16 @@ topods_lut = {
 }
 
 
-def import_brep(file_name: PathLike | str | bytes) -> Shape:
+def import_brep(
+    file_name: PathLike | str | bytes | BytesIO | BinaryIO, binary: bool = False
+) -> Shape:
     """Import shape from a BREP file
 
     Args:
-        file_name (Union[PathLike, str, bytes]): brep file
+        file_name (Union[PathLike, str, bytes, BytesIO]): brep file path or memory
+            buffer
+        binary (bool, optional): read the binary BREP format instead of text.
+            Defaults to False.
 
     Raises:
         ValueError: file not found
@@ -118,13 +127,27 @@ def import_brep(file_name: PathLike | str | bytes) -> Shape:
         Shape: build123d object
     """
     shape = TopoDS_Shape()
-    builder = BRep_Builder()
 
-    file_name_str = fsdecode(file_name)
-    BRepTools.Read_s(shape, file_name_str, builder)
+    source: str | BytesIO
+    if isinstance(file_name, (PathLike | str | bytes)):
+        source = fsdecode(file_name)
+    else:
+        source = cast(BytesIO, file_name)
+    if binary:
+        try:
+            BinTools.Read_s(shape, source)
+        except (Storage_StreamReadError, Standard_Failure):
+            # macOS builds of OCP raise the base class instead
+            pass  # leaves shape null, reported below
+    elif isinstance(source, str):
+        BRepTools.Read_s(shape, source, BRep_Builder())
+    else:
+        # nanocct reads a text BREP from a text stream
+        BRepTools.Read_s(shape, StringIO(source.read().decode("latin1")), BRep_Builder())
 
     if shape.IsNull():
-        raise ValueError(f"Could not import {file_name_str}")
+        name = source if isinstance(source, str) else "BREP stream"
+        raise ValueError(f"Could not import {name}")
 
     return Compound.cast(shape)
 
@@ -135,7 +158,7 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
     Extract shapes from a STEP file and return them as a Compound object.
 
     Args:
-        file_name (Union[PathLike, str, bytes]): file path of STEP file to import
+        filename (Union[PathLike, str, bytes]): file path of STEP file to import
 
     Raises:
         ValueError: can't open file

@@ -42,6 +42,7 @@ import nanocct.TopAbs as ta
 import requests
 from anytree import PreOrderIter
 from nanocct.APIHeaderSection import APIHeaderSection_MakeHeader
+from nanocct.BinTools import BinTools, BinTools_FormatVersion
 from nanocct.BRepMesh import BRepMesh_IncrementalMesh
 from nanocct.BRepTools import BRepTools
 from nanocct.IFSelect import IFSelect_ReturnStatus
@@ -62,6 +63,7 @@ from nanocct.TDataStd import TDataStd_Name
 from nanocct.TDF import TDF_Label
 from nanocct.TDocStd import TDocStd_Document
 from nanocct.TopExp import TopExp_Explorer
+from nanocct.TopTools import TopTools_FormatVersion
 from nanocct.XCAFApp import XCAFApp_Application
 from nanocct.XCAFDoc import XCAFDoc_ColorType, XCAFDoc_DocumentTool, XCAFDoc_ShapeTool
 from nanocct.XSControl import XSControl_WorkSession
@@ -272,24 +274,54 @@ def _nothing_to_export(shape: Shape) -> None:
 def export_brep(
     to_export: Shape,
     file_path: PathLike | str | bytes | BytesIO | BinaryIO,
+    binary: bool = False,
+    version: int | None = None,
+    triangulation: bool = True,
 ) -> bool:
     """Export this shape to a BREP file
+
+    Older OCCT versions can't read newer BREP format versions; ``version=1`` with
+    ``triangulation=False`` writes a file that any OCCT version can read.
 
     Args:
         to_export (Shape): object or assembly
         file_path: Union[PathLike, str, bytes, BytesIO]: brep file path or memory buffer
+        binary (bool, optional): write the binary BREP format instead of text.
+            Defaults to False.
+        version (int, optional): BREP format version, 1 to 3 for text and 1 to 4
+            for binary. Defaults to None, the latest version.
+        triangulation (bool, optional): include the shape's triangulation.
+            Defaults to True.
+
+    Raises:
+        ValueError: unsupported format version
 
     Returns:
         bool: write status
     """
     _nothing_to_export(to_export)
-    if isinstance(file_path, (PathLike | str | bytes)):
-        return_value = BRepTools.Write_s(to_export.wrapped, fsdecode(file_path))
-    else:
-        cast(BytesIO, file_path).write(BRepTools.Write_s(to_export.wrapped).encode())
-        return_value = None
 
-    return True if return_value is None else return_value
+    versions = BinTools_FormatVersion if binary else TopTools_FormatVersion
+    suffix = "CURRENT" if version is None else f"VERSION_{version}"
+    format_version = versions.__members__.get(f"{versions.__name__}_{suffix}")
+    if format_version is None:
+        kind = "binary" if binary else "text"
+        raise ValueError(f"Unsupported {kind} BREP version {version}")
+
+    shape = to_export.wrapped
+    if isinstance(file_path, (PathLike | str | bytes)):
+        path = fsdecode(file_path)
+        if isinstance(format_version, BinTools_FormatVersion):
+            return BinTools.Write_s(shape, path, triangulation, False, format_version)
+        return BRepTools.Write_s(shape, path, triangulation, False, format_version)
+
+    # nanocct returns what OCCT writes to a stream: bytes (binary) or str (text)
+    if isinstance(format_version, BinTools_FormatVersion):
+        data = BinTools.Write_s(shape, triangulation, False, format_version)
+    else:
+        data = BRepTools.Write_s(shape, triangulation, False, format_version).encode()
+    cast(BytesIO, file_path).write(data)
+    return True
 
 
 def export_gltf(
