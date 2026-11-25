@@ -668,7 +668,7 @@ def _extended_to(
     """``base`` extended along its own curve to take in ``extra``, if ``extra``
     lies on that curve and the two touch or overlap. See :meth:`Edge.merge`"""
     first, last = BRep_Tool.Range_s(base.wrapped)
-    curve = BRep_Tool.Curve_s(base.wrapped, first, last)
+    curve = BRep_Tool.Curve_s(base.wrapped)[0]
     if isinstance(curve, Geom_TrimmedCurve):
         curve = curve.BasisCurve()
 
@@ -4412,7 +4412,11 @@ class Wire(Mixin1D[TopoDS_Wire]):
         ]
         points = [BRep_Tool.Pnt_s(vertex) for vertex in vertices]
         tolerances = [BRep_Tool.Tolerance_s(vertex) for vertex in vertices]
-        tree = cKDTree(np.reshape([point.Coord() for point in points], (-1, 3)))
+        tree = cKDTree(
+            np.reshape(
+                [point.Coord__float__float__float() for point in points], (-1, 3)
+            )
+        )
         first = list(range(len(vertices)))
         # pairs come as (i, j) with i < j; give each j its earliest match
         for i, j in sorted(
