@@ -30,6 +30,7 @@ license:
 from __future__ import annotations
 
 from math import atan2, cos, isnan, sin, pi
+from collections.abc import Sequence
 from typing import overload, TYPE_CHECKING, Callable, TypeVar
 from typing import cast as tcast
 
@@ -74,7 +75,12 @@ from nanocct.gp import (
     gp_Vec2d,
 )
 from nanocct.IntAna2d import IntAna2d_AnaIntersection
-from nanocct.Standard import Standard_ConstructionError, Standard_Failure
+from nanocct.Standard import (
+    Standard_ConstructionError,
+    Standard_DomainError,
+    Standard_Failure,
+    Standard_OutOfRange,
+)
 from nanocct.TopoDS import TopoDS_Edge
 
 from build123d.build_enums import Sagitta, Tangency
@@ -90,6 +96,16 @@ TWrap = TypeVar("TWrap")  # whatever the factory returns (Edge or a subclass)
 # Reuse a single XY plane for 3D->2D projection and for 2D-edge building
 _pln_xy = gp_Pln(gp_Ax3(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)))
 _surf_xy = Geom_Plane(_pln_xy)
+
+# The exceptions a tangency solver raises when it fails. OCP's exception classes
+# do not derive from one another and the class raised for the same failure
+# differs between platforms, so each has to be named.
+_SOLVER_ERRORS = (
+    Standard_ConstructionError,
+    Standard_DomainError,
+    Standard_Failure,
+    Standard_OutOfRange,
+)
 
 
 # ---------------------------
@@ -321,6 +337,28 @@ def _enclosed_circ_param_offset(
     return pars
 
 
+def _circ_params_on_curves(
+    circ: gp_Circ2d,
+    params: list[float],
+    curves: Sequence[Geom2d_Curve | None],
+) -> list[float]:
+    """
+    Corrects solution-circle parameters the solver reports half a turn away from
+    the tangency: a parameter whose point on the solution circle is not on its
+    tangent curve is moved by pi. Point inputs, which have no curve, are left
+    as they are.
+    """
+    h2d_circle = Geom2d_Circle(circ)
+    pars = list(params)
+    for i, (par, curve) in enumerate(zip(params, curves)):
+        if curve is None:
+            continue
+        proj = Geom2dAPI_ProjectPointOnCurve(h2d_circle.Value(par), curve)
+        if proj.NbPoints() == 0 or proj.LowerDistance() > TOLERANCE:
+            pars[i] = par + pi
+    return pars
+
+
 def _make_2tan_rad_arcs(
     *tangencies: tuple[Edge, Tangency] | Edge | Vector,  # 2
     radius: float,
@@ -363,9 +401,13 @@ def _make_2tan_rad_arcs(
     q_o: tuple[Geom2dGcc_QualifiedCurve, Geom2dGcc_QualifiedCurve]
     q_o, h_e, e_first, e_last, is_edge = map(tuple, zip(*results))
 
-    gcc = Geom2dGcc_Circ2d2TanRad(*q_o, radius, TOLERANCE)
+    msg = "Unable to find a tangent arc"
+    try:
+        gcc = Geom2dGcc_Circ2d2TanRad(*q_o, radius, TOLERANCE)
+    except _SOLVER_ERRORS as con_err:
+        raise RuntimeError(msg) from con_err
     if not gcc.IsDone() or gcc.NbSolutions() == 0:
-        raise RuntimeError("Unable to find a tangent arc")
+        raise RuntimeError(msg)
 
     def _ok(i: int, u: float) -> bool:
         """Does the given parameter value lie within the edge range?"""
@@ -507,15 +549,19 @@ def _make_2tan_on_arcs(
         if is_edge[i]
     ]
 
-    if sum(is_edge) > 1:
-        gcc = Geom2dGcc_Circ2d2TanOn(q_o[0], q_o[1], adapt_on, TOLERANCE, *guesses)
-    else:
-        assert isinstance(q_o[0], Geom2d_Point)
-        assert isinstance(q_o[1], Geom2d_Point)
-        gcc = Geom2dGcc_Circ2d2TanOn(q_o[0], q_o[1], adapt_on, TOLERANCE)
+    msg = "Unable to find a tangent arc with center_on constraint"
+    try:
+        if sum(is_edge) > 1:
+            gcc = Geom2dGcc_Circ2d2TanOn(q_o[0], q_o[1], adapt_on, TOLERANCE, *guesses)
+        else:
+            assert isinstance(q_o[0], Geom2d_Point)
+            assert isinstance(q_o[1], Geom2d_Point)
+            gcc = Geom2dGcc_Circ2d2TanOn(q_o[0], q_o[1], adapt_on, TOLERANCE)
+    except _SOLVER_ERRORS as con_err:
+        raise RuntimeError(msg) from con_err
 
     if not gcc.IsDone() or gcc.NbSolutions() == 0:
-        raise RuntimeError("Unable to find a tangent arc with center_on constraint")
+        raise RuntimeError(msg)
 
     def _ok(i: int, u: float) -> bool:
         """Does the given parameter value lie within the edge range?"""
@@ -530,6 +576,16 @@ def _make_2tan_on_arcs(
     for i in range(1, gcc.NbSolutions() + 1):
         circ: gp_Circ2d = gcc.ThisSolution(i)
 
+        # With a circular center locus the solver can return circles that miss
+        # a point input, which are not solutions
+        center = circ.Location()
+        if any(
+            abs(center.Distance(gp_Pnt2d(t[0].X, t[0].Y)) - circ.Radius()) > TOLERANCE
+            for t in tangent_tuples[:2]
+            if isinstance(t[0], Vector)
+        ):
+            continue
+
         # Tangency on curve 1
         p1 = gp_Pnt2d()
         u_circ1, u_arg1 = gcc.Tangency1(i, p1)
@@ -542,7 +598,9 @@ def _make_2tan_on_arcs(
         if not _ok(1, u_arg2):
             continue
 
-        u_circs = _enclosed_circ_param_offset(tangent_tuples, circ, [u_circ1, u_circ2])
+        # The solver can report a parameter half a turn from the tangency, so
+        # each one is checked against its curve
+        u_circs = _circ_params_on_curves(circ, [u_circ1, u_circ2], h_e)
         # Each arc runs from the first of arc_ends to the second
         u_circ1, u_circ2 = u_circs[arc_ends[0]], u_circs[arc_ends[1]]
 
@@ -572,7 +630,7 @@ def _make_3tan_arcs(
     run from the tangency point on `tangencies[arc_ends[0]]` to the one on
     `tangencies[arc_ends[1]]`, by default from `tangencies[0]` to `tangencies[1]`.
     Use `sagitta` to select the shorter/longer (or both) arc.
-    Inputs must be representable on Plane.XY.
+    Inputs must be representable on Plane.XY, with any points after the edges.
     """
 
     # Unpack optional per-edge qualifiers (default UNQUALIFIED)
@@ -587,16 +645,17 @@ def _make_3tan_arcs(
     ]
     q_o, h_e, e_first, e_last, is_edge = map(tuple, zip(*results))
 
-    # Provide initial middle guess parameters for all of the edges
-    guesses: tuple[float, float, float] = tuple(
-        (e_last[i] - e_first[i]) / 2 + e_first[i] for i in range(3)
-    )
+    # Provide initial middle guess parameters for all of the edges - points,
+    # which are always last, take none
+    guesses: list[float] = [
+        (e_last[i] - e_first[i]) / 2 + e_first[i] for i in range(3) if is_edge[i]
+    ]
 
     # Generate all valid circles tangent to the 3 inputs
     msg = "Unable to find a circle tangent to all three objects"
     try:
         gcc = Geom2dGcc_Circ2d3Tan(*q_o, TOLERANCE, *guesses)
-    except (Standard_ConstructionError, Standard_Failure) as con_err:
+    except _SOLVER_ERRORS as con_err:
         raise RuntimeError(msg) from con_err
     if not gcc.IsDone() or gcc.NbSolutions() == 0:
         raise RuntimeError(msg)
@@ -638,11 +697,14 @@ def _make_3tan_arcs(
         if not _ok(2, u_arg3):
             continue
 
-        u_circs = _enclosed_circ_param_offset(
-            tangent_tuples,
-            circ,
-            [u_circ1, u_circ2, u_circ3],
-        )
+        # The solver can report a parameter half a turn from the tangency. With
+        # a point among the inputs when it does so depends on the order of the
+        # inputs, so each parameter is checked against its curve instead
+        u_circs = [u_circ1, u_circ2, u_circ3]
+        if all(is_edge):
+            u_circs = _enclosed_circ_param_offset(tangent_tuples, circ, u_circs)
+        else:
+            u_circs = _circ_params_on_curves(circ, u_circs, h_e)
         # Each arc runs from the first of arc_ends to the second; the remaining
         # tangency validates the circle without defining an arc endpoint
         u_circ1, u_circ2 = u_circs[arc_ends[0]], u_circs[arc_ends[1]]

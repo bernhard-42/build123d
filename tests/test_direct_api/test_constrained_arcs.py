@@ -27,6 +27,7 @@ license:
 """
 
 import platform
+from itertools import permutations
 
 import pytest
 from nanocct.BRep import BRep_Tool
@@ -557,6 +558,140 @@ def test_arcs_run_from_first_to_second_tangency_mixed(
         start, end = (arc @ 0, arc @ 1) if point_first else (arc @ 1, arc @ 0)
         assert (start - position).length < TOLERANCE
         assert edge.distance_to(end) < TOLERANCE
+
+
+def test_axis_with_tangency_qualifier():
+    """an Axis in a (Axis, Tangency) tuple acts as the Edge would"""
+    circle = CenterArc((0, 3), 1, 0, 360)
+    arcs = Edge.make_constrained_arcs(
+        (Axis.X, Tangency.UNQUALIFIED), circle, radius=1, sagitta=Sagitta.BOTH
+    )
+    expected = Edge.make_constrained_arcs(
+        (Edge(Axis.X), Tangency.UNQUALIFIED), circle, radius=1, sagitta=Sagitta.BOTH
+    )
+    assert len(arcs) == len(expected) == 2
+    for arc, expected_arc in zip(arcs, expected):
+        assert (arc @ 0 - expected_arc @ 0).length < TOLERANCE
+        assert (arc @ 1 - expected_arc @ 1).length < TOLERANCE
+        assert abs(arc.length - expected_arc.length) < TOLERANCE
+
+
+@pytest.mark.parametrize(
+    "tangencies, count",
+    [
+        ((Line((0, 0), (10, 0)), Line((0, 0), (0, 10)), Vector(3, 3)), 2),
+        ((Line((0, 0), (10, 0)), Vector(3, 3), Vector(5, 2)), 2),
+        ((Vector(0, 0), Vertex(2, 0), (1, 3)), 2),
+        ((CenterArc((0, 0), 5, 0, 360), Vector(1, 0), Vector(0, 1)), 4),
+        ((CenterArc((0, 0), 5, 0, 360), Line((-4, -1), (4, -1)), Vector(0, 1)), 4),
+        (
+            (
+                CenterArc((0, 0), 5, 0, 360),
+                CenterArc((1, 1), 1, 0, 360),
+                Vector(-1, -1),
+            ),
+            8,
+        ),
+    ],
+)
+def test_3tan_arcs_with_points(tangencies, count):
+    """three tangencies may include points, given in any order; the arcs still
+    run from the first tangency to the second"""
+
+    def distance(tangency, position: Vector) -> float:
+        if isinstance(tangency, Edge):
+            return tangency.distance_to(position)
+        return (Vector(tangency) - position).length
+
+    for ordered in permutations(tangencies):
+        arcs = Edge.make_constrained_arcs(*ordered, sagitta=Sagitta.BOTH)
+        assert len(arcs) == count
+        for arc in arcs:
+            assert distance(ordered[0], arc @ 0) < TOLERANCE
+            assert distance(ordered[1], arc @ 1) < TOLERANCE
+
+
+@pytest.mark.parametrize(
+    "tangencies",
+    [
+        (CenterArc((0, 0), 5, 0, 360), Vector(8, 1)),
+        (CenterArc((0, 0), 5, 0, 360), Vector(1, 0)),
+        (CenterArc((1, 1), 1, 0, 360), Vector(-1, -1)),
+        (CenterArc((0, 0), 5, 0, 360), Line((-10, -7), (10, -7))),
+        (CenterArc((0, 0), 5, 0, 360), Line((-4, -1), (4, -1))),
+    ],
+)
+@pytest.mark.parametrize(
+    "center_on", [Line((-20, 0.5), (20, 0.5)), Line((0.3, -20), (0.3, 20))]
+)
+def test_2tan_on_arcs_end_on_tangencies(tangencies, center_on):
+    """arcs with a center_on constraint end on their tangencies wherever the
+    solution circle lies relative to a tangent circle"""
+
+    def distance(tangency, position: Vector) -> float:
+        if isinstance(tangency, Edge):
+            return tangency.distance_to(position)
+        return (tangency - position).length
+
+    for ordered in permutations(tangencies):
+        arcs = Edge.make_constrained_arcs(
+            *ordered, center_on=center_on, sagitta=Sagitta.BOTH
+        )
+        assert arcs
+        for arc in arcs:
+            assert distance(ordered[0], arc @ 0) < TOLERANCE
+            assert distance(ordered[1], arc @ 1) < TOLERANCE
+
+
+@pytest.mark.parametrize(
+    "circle, point, center_on, count",
+    [
+        (CenterArc((0, 0), 5, 0, 360), Vector(8, 1), CenterArc((0, 0), 2, 0, 360), 4),
+        (CenterArc((0, 0), 5, 0, 360), Vector(1, 0), CenterArc((0, 0), 2, 0, 360), 2),
+        (
+            CenterArc((1, 1), 1, 0, 360),
+            Vector(-1, -1),
+            CenterArc((1, -1), 9, 0, 360),
+            4,
+        ),
+    ],
+)
+def test_2tan_on_arcs_pass_through_point(circle, point, center_on, count):
+    """with a circular center_on, circles the solver returns that miss the point
+    are not solutions"""
+    for ordered in ((circle, point), (point, circle)):
+        arcs = Edge.make_constrained_arcs(
+            *ordered, center_on=center_on, sagitta=Sagitta.BOTH
+        )
+        assert len(arcs) == count
+        for arc in arcs:
+            assert abs((arc.arc_center - point).length - arc.radius) < TOLERANCE
+            assert center_on.distance_to(arc.arc_center) < TOLERANCE
+            start, end = (
+                (arc @ 0, arc @ 1) if ordered[0] is circle else (arc @ 1, arc @ 0)
+            )
+            assert circle.distance_to(start) < TOLERANCE
+            assert (end - point).length < TOLERANCE
+
+
+def test_2tan_on_arcs_solver_failure():
+    """a failure inside the solver is reported as no arc being found"""
+    with pytest.raises(RuntimeError, match="Unable to find a tangent arc"):
+        Edge.make_constrained_arcs(
+            CenterArc((0, 0), 5, 0, 360),
+            CenterArc((1, 1), 1, 0, 360),
+            center_on=Line((-20, 0.5), (20, 0.5)),
+        )
+
+
+def test_2tan_rad_arcs_solver_failure():
+    """a failure inside the solver is reported as no arc being found"""
+    with pytest.raises(RuntimeError, match="Unable to find a tangent arc"):
+        Edge.make_constrained_arcs(
+            (Line((-5, 0), (5, 0)), Tangency.ENCLOSING),
+            CenterArc((0, 3), 1, 0, 360),
+            radius=1,
+        )
 
 
 def test_make_constrained_arcs_3tan():

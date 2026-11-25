@@ -800,6 +800,16 @@ class Mixin2D(ABC, Shape[TOPODS]):
         The line drawing of this shape as seen from a viewpoint: its edges,
         split into visible and hidden by hidden-line removal.
 
+        Each line of the drawing is returned once. Edges that lie on another
+        visible edge are dropped, as are hidden edges that lie under a visible
+        one, and the remaining edges that lie on the same curve and touch or
+        overlap, such as the two copies of the join between unfused parts or
+        the pieces of an edge split by hidden-line removal, are merged into
+        one. Visible and hidden edges are merged separately.
+
+        Edges that the kernel returns as splines but which are straight,
+        circular or elliptical come back as lines, circles and ellipses.
+
         Args:
             viewpoint (VectorLike): where the view is taken from
             up (VectorLike, optional): direction of the view's y axis.
@@ -1897,12 +1907,17 @@ class Face(Mixin2D[TopoDS_Face]):
         ) = None,
         edge_constraints: Iterable[Edge] | None = None,
         point_constraints: Iterable[VectorLike] | None = None,
+        interior_edges: Iterable[Edge] | None = None,
     ) -> Face:
         """make_surface_patch
 
         Create a potentially non-planar face patch bounded by exterior edges which can
         be optionally refined using support faces to ensure e.g. tangent surface
-        continuity. Also can optionally refine the surface using surface points.
+        continuity. Also can optionally refine the surface using interior edges or
+        surface points.
+
+        Edges in edge_face_constraints and edge_constraints are added as perimeter
+        edges; edges inside the face go in interior_edges.
 
         Args:
             edge_face_constraints (list[tuple[Edge, Face, ContinuityLevel]], optional):
@@ -1912,6 +1927,8 @@ class Face(Mixin2D[TopoDS_Face]):
                 without adjacent support faces. Defaults to None.
             point_constraints (list[VectorLike], optional): Points on the surface that
                 refine the shape. Defaults to None.
+            interior_edges (list[Edge], optional): Edges inside the face that the
+                surface passes through. Defaults to None.
 
         Raises:
             RuntimeError: Error building non-planar face with provided constraints
@@ -1937,6 +1954,11 @@ class Face(Mixin2D[TopoDS_Face]):
         if edge_constraints:
             for edge in edge_constraints:
                 patch.Add(edge.wrapped, continuity_dict[ContinuityLevel.C0])
+
+        if interior_edges:
+            for edge in interior_edges:
+                # IsBound=False: shapes the surface without joining the boundary
+                patch.Add(edge.wrapped, continuity_dict[ContinuityLevel.C0], False)
 
         if point_constraints:
             for point in point_constraints:
