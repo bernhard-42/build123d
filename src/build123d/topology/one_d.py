@@ -54,7 +54,7 @@ from __future__ import annotations
 import copy
 import warnings
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import combinations
 from math import atan2, ceil, copysign, cos, floor, inf, isclose, pi, radians
@@ -4897,6 +4897,37 @@ class Wire(Mixin1D[TopoDS_Wire]):
             all_edges.Next()
         return self._select(edge_list, select)
 
+    def corners(self) -> ShapeList[Vertex]:
+        """The vertices at which this Wire has a corner
+
+        Two edges meet at a corner where they do not share a tangent: the wire
+        turns there, or doubles back on itself. A vertex where the edges join
+        tangentially is not a corner, nor is an end of an open wire.
+
+        Example:
+            >>> rounded = wire.fillet_2d(1, wire.corners())
+
+        Returns:
+            ShapeList[Vertex]: the vertices of this Wire that are corners
+        """
+        # The direction each edge sets off in from each of its ends. Where two
+        # of them leave a vertex in opposite directions the wire runs straight
+        # through it, whichever way and in whatever order its edges are held.
+        leaving: dict[Vertex, list[Vector]] = {}
+        for edge in self.edges():
+            first = Vertex(TopExp.FirstVertex_s(edge.wrapped, True))
+            last = Vertex(TopExp.LastVertex_s(edge.wrapped, True))
+            leaving.setdefault(first, []).append(edge % 0)
+            leaving.setdefault(last, []).append(-(edge % 1))
+
+        def turns(vertex: Vertex) -> bool:
+            ways = leaving.get(vertex, [])
+            return len(ways) == 2 and (
+                ways[0].dot(ways[1]) > 0 or ways[0].cross(ways[1]).length > TOLERANCE
+            )
+
+        return self.vertices().filter_by(turns)
+
     def fillet_2d(self, radius: float, vertices: Iterable[Vertex]) -> Wire:
         """fillet_2d
 
@@ -5014,23 +5045,29 @@ class Wire(Mixin1D[TopoDS_Wire]):
             remaining *= self.length
         remaining = min(max(remaining, 0.0), self.length)
 
-        *leading, edge = self.order_edges()
-        frame = (leading[0] if leading else edge).location_at(
-            0, frame_method=FrameMethod.CORRECTED
-        )
-        for passed in leading:
-            if remaining <= passed.length:
-                edge = passed
+        carried = self._continuous_frames()
+        edge, frame = next(carried)
+        for following in carried:
+            if remaining <= edge.length:
                 break
-            start = passed.location_at(0, frame_method=FrameMethod.CORRECTED)
-            end = passed.location_at(1, frame_method=FrameMethod.CORRECTED)
-            frame = end * start.inverse() * frame
-            remaining -= passed.length
+            remaining -= edge.length
+            edge, frame = following
         start = edge.location_at(0, frame_method=FrameMethod.CORRECTED)
         here = edge.location_at(
             min(remaining, edge.length), PositionMode.LENGTH, FrameMethod.CORRECTED
         )
         return here * start.inverse() * frame
+
+    def _continuous_frames(self) -> Iterator[tuple[Edge, Location]]:
+        """Each edge of the wire in order, with the corrected frame carried to
+        its start from the start of the wire, see :meth:`_continuous_location`"""
+        frame = None
+        for edge in self.order_edges():
+            start = edge.location_at(0, frame_method=FrameMethod.CORRECTED)
+            frame = start if frame is None else frame
+            yield edge, frame
+            end = edge.location_at(1, frame_method=FrameMethod.CORRECTED)
+            frame = end * start.inverse() * frame
 
     def order_edges(self) -> ShapeList[Edge]:
         """Return the edges in self ordered by wire direction and orientation"""

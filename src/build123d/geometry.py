@@ -895,22 +895,31 @@ class Axis(metaclass=AxisMeta):
         other: Axis,
         angular_tolerance: float = 1e-5,
         linear_tolerance: float = 1e-5,
+        allow_opposite: bool = False,
     ) -> bool:
         """are axes coaxial
 
         True if the angle between self and other is lower or equal to angular_tolerance and
-        the distance between self and other is lower or equal to linear_tolerance.
+        the distance between self and other is lower or equal to linear_tolerance. An axis
+        on the same line that points the opposite way is coaxial only if allow_opposite
+        is set.
 
         Args:
             other (Axis): axis to compare to
             angular_tolerance (float, optional): max angular deviation. Defaults to 1e-5.
             linear_tolerance (float, optional): max linear deviation. Defaults to 1e-5.
+            allow_opposite (bool, optional): accept an axis on the same line that
+                points the opposite way. Defaults to False.
 
         Returns:
             bool: axes are coaxial
         """
-        return self.wrapped.IsCoaxial(
-            other.wrapped, angular_tolerance * (pi / 180), linear_tolerance
+        angular = angular_tolerance * (pi / 180)
+        return self.wrapped.IsCoaxial(other.wrapped, angular, linear_tolerance) or (
+            allow_opposite
+            and self.wrapped.IsCoaxial(
+                other.wrapped.Reversed(), angular, linear_tolerance
+            )
         )
 
     def is_normal(self, other: Axis, angular_tolerance: float = 1e-5) -> bool:

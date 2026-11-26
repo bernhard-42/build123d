@@ -367,6 +367,32 @@ def front_facing(faces: ShapeList[Face], viewer: Viewer) -> ShapeList[Face]:
     return kept
 
 
+def front_facing_fragments(faces: ShapeList[Face], viewer: Viewer) -> ShapeList[Face]:
+    """The faces of a shape split along its silhouette that look toward the
+    viewer.
+
+    A fragment looks one way all over, so it is judged where its normal lies
+    most nearly along the view. :func:`front_facing` judges a face at a single
+    interior point, which on a fragment can lie beside the silhouette, where
+    the normal is all but perpendicular to the view: half a sphere seen from a
+    degree off its equator would look neither way.
+    """
+    kept: ShapeList[Face] = ShapeList()
+    for face in faces:
+        point = face.interior_point()
+        most = face.normal_at(point).dot(viewer.direction_at(point))
+        if face.is_planar is None:
+            for u, v in ((u, v) for u in (0.2, 0.5, 0.8) for v in (0.2, 0.5, 0.8)):
+                if face.is_inside(u, v):
+                    along = face.normal_at(u, v).dot(
+                        viewer.direction_at(face.position_at(u, v))
+                    )
+                    most = max(most, along, key=abs)
+        if most < -_GRAZING:
+            kept.append(face)
+    return kept
+
+
 def visible_faces(shape: Shape, viewer: Viewer) -> ShapeList[Face]:
     """The faces of ``shape``, split along its silhouette, that look toward
     the viewer; the surfaces a viewer could see, before one hides another."""

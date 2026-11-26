@@ -74,7 +74,6 @@ from OCP.BRepFeat import BRepFeat_MakeDPrism
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp_Face
 from OCP.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Skin
-from OCP.BRepTools import BRepTools_WireExplorer
 from OCP.BRepOffsetAPI import (
     BRepOffsetAPI_DraftAngle,
     BRepOffsetAPI_MakePipeShell,
@@ -138,6 +137,17 @@ from build123d.geometry import (
 )
 
 from .one_d import Edge, Mixin1D, DrawingViewOutput, Wire
+from .solid_sweep import (
+    check_solid_sweep_corner,
+    clean_solid_sweep,
+    solid_sweep_path,
+    solid_sweep_seen,
+    solid_sweep_spine,
+    solid_sweep_split,
+    solid_sweep_stands,
+    solid_sweep_stretches,
+    sweep_solid_rim,
+)
 from .silhouette import Viewer, front_facing, split_by_silhouette
 from .shape_core import (
     TOPODS,
@@ -997,6 +1007,60 @@ class Solid(Mixin3D[TopoDS_Solid]):
     # ---- Properties ----
 
     @property
+    def axis_of_rotation(self) -> Axis | None:
+        """The axis this Solid is a solid of revolution about, if it is one
+
+        Every face of a solid of revolution lies on a surface of revolution
+        about its axis: a cylinder, cone, torus or surface of revolution with
+        that axis, a sphere centred on it, or a plane square to it. The axis may
+        point either way along its line.
+
+        A ball is a solid of revolution about every line through its centre;
+        the one returned is the axis of its sphere, as
+        :attr:`Face.axis_of_rotation` gives it.
+
+        Returns:
+            Axis | None: the axis, or None for a solid that is not one of
+            revolution
+        """
+        axes: list[Axis] = []
+        spheres: list[Axis] = []
+        normals: list[Vector] = []
+        for face in self.faces():
+            axis, plane = face.axis_of_rotation, face.is_planar
+            if plane is not None:
+                normals.append(plane.z_dir)
+            elif axis is None:
+                return None
+            elif face.geom_type == GeomType.SPHERE:
+                spheres.append(axis)  # only its centre counts, not its direction
+            else:
+                axes.append(axis)
+
+        centres = [sphere.position for sphere in spheres]
+        apart = [centre for centre in centres if abs(centre - centres[0]) > TOLERANCE]
+        if axes:
+            found = axes[0]
+        elif apart:
+            found = Axis(centres[0], apart[0] - centres[0])
+        elif spheres:
+            found = Axis(centres[0], normals[0]) if normals else spheres[0]
+        else:
+            return None
+        if (
+            all(found.is_coaxial(axis, allow_opposite=True) for axis in axes)
+            and all(
+                found.direction.cross(normal).length < TOLERANCE for normal in normals
+            )
+            and all(
+                (centre - found.position).cross(found.direction).length < TOLERANCE
+                for centre in centres
+            )
+        ):
+            return found
+        return None
+
+    @property
     def volume(self) -> float:
         """volume - the volume of this Solid"""
         # For backward compatibility, material does not set density of GProp_GProps
@@ -1008,6 +1072,37 @@ class Solid(Mixin3D[TopoDS_Solid]):
         return self.compute_mass(mass_unit, length_unit)
 
     # ---- Instance Methods ----
+
+    def interior_point(self) -> Vector:
+        """interior_point
+
+        A point within the solid's material. The centre when that lies inside,
+        which it does for most solids; otherwise the point half way along a
+        line taken into the solid from its largest face, square to the face,
+        as far as the next face it meets. The centre of a ring is in its hole
+        and the centre of a hollow solid is in its void. Unlike :meth:`center`,
+        the result always lies inside the solid.
+
+        Raises:
+            RuntimeError: the line into the solid meets no other face
+
+        Returns:
+            Vector: a point inside the solid
+        """
+        centre = self.center()
+        if self.is_inside(centre):
+            return centre
+        face = max(self.faces(), key=lambda face: face.area)
+        start = face.interior_point()
+        inward = Axis(start, -face.normal_at(start))
+        beyond = [
+            point
+            for point, _ in self.find_intersection_points(inward)
+            if (point - start).dot(inward.direction) > TOLERANCE
+        ]
+        if not beyond:
+            raise RuntimeError("Unable to find a point inside the solid")
+        return (start + beyond[0]) / 2
 
     def touch(
         self,
@@ -2003,11 +2098,37 @@ class Solid(Mixin3D[TopoDS_Solid]):
         frame of the path, so the profile it presents along the path does not
         change: the result is that profile swept along the path, capped by the
         solid at each end. This is the space the solid passes through when the
-        path is straight or the solid is a sphere; on a bend, the parts of a long
-        solid ahead of and behind the path swing slightly outside its swept
-        profile. The edges of the path must join tangentially, the silhouette of
-        the solid as seen along the start of the path must be a single closed
-        loop, as it is for any convex solid, and only section and path apply.
+        path is straight or the solid is a sphere. On a bend, the parts of a
+        solid ahead of and behind the path swing outside its swept profile and
+        are not part of the result, the more so the longer the solid is against
+        the radius of the bend: a box 8 long and 2 square, swept round a bend of
+        radius 20, passes through about a fifth more space than the result
+        holds. Only section and path apply.
+
+        The sweep splits the faces of the solid along its silhouette, and the
+        result is cleaned to put them back together. Within a SkipClean context
+        it is left as swept, which can make a later boolean with it invalid.
+
+        The path can be closed, and it can have corners: a cutter can be taken
+        round a rectangle. Not every solid can be swept along every path:
+
+        - at a corner of the path the solid turns on the spot, which sweeps
+          nothing only if it is a solid of revolution about the axis of the
+          corner: the line through the corner that is square to the path on
+          both sides of it. A cutter on a path that lies square to its axis is
+          one, and so is a ball centred on any path. For any other solid the
+          corner has to be filleted;
+        - the silhouette of the solid as seen along the path must be a single
+          closed loop, as it is for any convex solid. A solid with a hole
+          through it, a void in it, or a part that hides another along the path
+          has more. Along a straight path that is longer than the solid, a
+          solid with a part that hides another is swept all the same, from
+          what is seen of it from behind and from ahead, provided the faces
+          seen from each side are joined to each other and none of its faces
+          is hidden altogether.
+
+        A sweep that can't be built raises an error that says which of these it
+        is and where.
 
         The is_frenet parameter controls how the profile orientation changes as it
         follows along the sweep path. If is_frenet is False, the orientation of the
@@ -2040,9 +2161,15 @@ class Solid(Mixin3D[TopoDS_Solid]):
             ValueError: the section has a degenerate edge, as the boundary of a
                 sphere or cone face has
             ValueError: an argument other than path given with a Solid section
-            ValueError: the path has a corner and the section is a Solid
+            ValueError: the section holds Solids, as a Part does, but is not one
+            TypeError: the section is a Solid and path is not an Edge or a Wire
+            ValueError: the section is a Solid and the path has no length
+            ValueError: the path has a corner and the Solid section is not a
+                solid of revolution about the axis of the corner
             ValueError: the silhouette of a Solid section along path is not one
-                closed loop
+                closed loop, or one of its edges lies along the path
+            RuntimeError: the faces swept from a Solid section do not close into
+                a valid solid
 
         Returns:
             Solid: the swept cross section
@@ -2057,6 +2184,13 @@ class Solid(Mixin3D[TopoDS_Solid]):
             ):
                 raise ValueError("Only section and path apply when sweeping a Solid")
             return cls._sweep_solid(section, path)
+        if not isinstance(section, (Face, Wire)) and section.solids():
+            held = len(section.solids())
+            raise ValueError(
+                f"Solid.sweep takes a Solid, not a {type(section).__name__} "
+                + ("holding one: pass its solid()" if held == 1 else f"of {held}")
+                + ", or use the sweep operation"
+            )
 
         if isinstance(section, Face):
             outer_wire = section.outer_wire()
@@ -2109,79 +2243,122 @@ class Solid(Mixin3D[TopoDS_Solid]):
     def _sweep_solid(cls, solid: Solid, path: Wire | Edge) -> Solid:
         """Sweep a solid along a path, as described in :meth:`Solid.sweep`
 
-        The faces of the solid are split along its silhouette as seen along the
-        start of the path. Those looking backward stay where they are, the edges
-        between them and the rest are swept along the path, and the rest are
-        carried to the end of the path. The three are sewn into the result.
+        The shell of the solid is split in two across the start of the path,
+        see :func:`solid_sweep_split`. The rim between the two parts is swept
+        round the whole path by the kernel, and the part behind at the start,
+        the swept faces and the part ahead at the end of the path are sewn into
+        the result. A closed path has no parts at its ends.
+
+        Along a straight path a solid that can't be split in two is swept
+        from what is seen of it from behind at the start and from ahead at the
+        end, see :func:`solid_sweep_seen`, and is refused only if those faces
+        do not close into a solid.
 
         Args:
             solid (Solid): the solid to sweep, positioned where the sweep starts
             path (Wire | Edge): the path to follow
 
         Raises:
-            ValueError: the edges of path do not join tangentially
-            ValueError: the silhouette of solid along path is not one closed loop
+            TypeError: path is not an Edge or a Wire
+            ValueError: path has no length
+            ValueError: path has a corner and solid is not a solid of revolution
+                about the axis of the corner
+            ValueError: the silhouette of solid along path is not one closed loop,
+                or one of its edges lies along the path
             RuntimeError: the swept faces do not close into a valid solid
 
         Returns:
             Solid: the swept solid
         """
-        path = Wire([path]) if isinstance(path, Edge) else path
-        # At a corner the solid would have to turn on the spot, sweeping a
-        # volume this method doesn't build
-        edges = path.order_edges()
-        for before, after in zip(edges, edges[1:]):
-            arriving, leaving = before % 1, after % 0
-            if arriving.dot(leaving) < 0 or arriving.cross(leaving).length > 1e-6:
-                raise ValueError(
-                    "The edges of the path must join tangentially to sweep a "
-                    f"Solid, but there is a corner at {tuple(before @ 1)}: "
-                    "fillet the path there"
+        path = solid_sweep_path(path).trim(0, 1)  # a reversed wire turned round
+        closed = abs(path @ 0 - path @ 1) < TOLERANCE
+        corners = path.corners()
+
+        def motion(wire: Wire) -> Location:
+            start = wire.location_at(0, frame_method=FrameMethod.CONTINUOUS)
+            end = wire.location_at(1, frame_method=FrameMethod.CONTINUOUS)
+            return end * start.inverse()
+
+        if corners:
+            stretches = solid_sweep_stretches(path)
+            if closed and all(
+                abs(Vector(corner) - path @ 0) > TOLERANCE for corner in corners
+            ):
+                # The kernel can't round the corners of a closed path that
+                # starts part way along a side, so it is started at a corner
+                solid = solid.moved(motion(stretches[0]))
+                path = Wire(
+                    [
+                        edge
+                        for stretch in stretches[1:] + stretches[:1]
+                        for edge in stretch.edges()
+                    ]
                 )
-        viewer = Viewer.along(path % 0)
+                stretches = solid_sweep_stretches(path)
 
-        # Viewed along the direction of travel, the faces toward the viewer are
-        # those looking backward: they stay behind as the start of the result.
-        # The others, with any parallel to the travel, are carried to the end.
-        split, _ = split_by_silhouette(solid, viewer)
-        faces = split.faces()
-        start_cap = front_facing(faces, viewer)
-        end_cap = ShapeList(face for face in faces if face not in start_cap)
+            # Every corner is looked at before anything is built
+            count = len(stretches)
+            arrival = Location()
+            for index in range(count if closed else count - 1):
+                before, after = stretches[index], stretches[(index + 1) % count]
+                arrival = motion(before) * arrival if index + 1 < count else Location()
+                check_solid_sweep_corner(solid.moved(arrival), before, after)
 
-        # The rim, where the two caps meet, is swept along the path
-        end_edges = set(end_cap.edges())
-        rims = Wire.combine(edge for edge in start_cap.edges() if edge in end_edges)
-        if len(rims) != 1:
-            raise ValueError(
-                "The silhouette of the solid along the path must be one closed "
-                f"loop, found {len(rims)}"
-            )
-        (rim,) = rims
-        # The rim is tied to the start of the path. Left to place a section that
-        # lies off the path, as the rim does behind its start, the kernel may
-        # start the sweep from another point of a path that returns close by.
-        path_start = BRepTools_WireExplorer(path.wrapped).CurrentVertex()
-        builder = BRepOffsetAPI_MakePipeShell(path.wrapped)
-        # pylint: disable-next=no-member
-        builder.Add(rim.wrapped, path_start, False, False)
-        builder.Build()
-        if not builder.IsDone():
-            raise RuntimeError("Unable to sweep the silhouette along the path")
-        swept = Shape.cast(builder.Shape()).faces()
+        # The shell of the solid in two, at the start of the path and at its end
+        by_plane = solid_sweep_stands(solid, path)
+        refusal: ValueError | None = None
+        try:
+            behind, ahead, rim = solid_sweep_split(solid, path @ 0, path % 0, by_plane)
+            if closed:
+                behind, ahead = ShapeList(), ShapeList()
+            else:
+                ahead = solid_sweep_split(
+                    solid.moved(motion(path)), path @ 1, path % 1, by_plane
+                )[1]
+            # Round a closed path the kernel can't take a rim that is not flat
+            # in one go, so that is swept in two halves
+            legs = [(rim, path)]
+            if closed and not by_plane:
+                first, second = path.trim(0, 0.5), path.trim(0.5, 1)
+                legs = [(rim, first), (rim.moved(motion(first)), second)]
+        except ValueError as error:
+            if abs(path.length - abs(path @ 1 - path @ 0)) > TOLERANCE:
+                raise
+            # Along a straight path a solid that can't be split in two, as one
+            # with a part that hides another, is swept from what is seen of it
+            # from behind at the start and from ahead at the end
+            refusal = error
+            try:
+                behind, edges = solid_sweep_seen(solid, path % 0)
+                ahead = solid_sweep_seen(solid.moved(motion(path)), -(path % 0))[0]
+            except ValueError:
+                raise refusal from None
+            legs = [(Wire([edge]), path) for edge in edges]
 
-        # The end cap follows the frame that carried the rim
-        start = path.location_at(0, frame_method=FrameMethod.CONTINUOUS)
-        end = path.location_at(1, frame_method=FrameMethod.CONTINUOUS)
-        motion = end * start.inverse()
-        carried = [face.moved(motion) for face in end_cap]
-
-        shell = Shell(start_cap + swept + carried)
-        result = Solid(shell)
-        if not result.is_valid:
+        # The arcs of the path the kernel would sweep the rim untrue along are
+        # given to it as B-splines, and every arc if the faces still don't close
+        result = None
+        for every_arc in (False, True):
+            swept = [
+                face
+                for edge, leg in legs
+                for face in sweep_solid_rim(
+                    edge, solid_sweep_spine(edge, leg, every_arc), bool(corners)
+                )
+            ]
+            try:
+                result = Solid(Shell(behind + swept + ahead))
+            except ValueError:
+                continue
+            if result.is_valid:
+                break
+        if result is None or not result.is_valid:
+            if refusal is not None:
+                raise refusal
             raise RuntimeError("The swept faces do not close into a valid solid")
         if result.volume < 0:  # the faces were sewn inside out
-            result = Solid(-shell)  # pylint: disable=invalid-unary-operand-type
-        return result
+            result = Solid(TopoDS.Solid(result.wrapped.Reversed()))
+        return clean_solid_sweep(result)
 
     @classmethod
     def sweep_multi(

@@ -29,6 +29,7 @@ license:
 
 import copy as copy_module
 import logging
+from contextlib import nullcontext
 from collections.abc import Iterable
 from math import radians, tan
 from typing import TypeAlias, cast
@@ -72,6 +73,7 @@ from build123d.topology import (
     ShapeList,
     Shell,
     Sketch,
+    SkipClean,
     Solid,
     Vertex,
     Wire,
@@ -1516,19 +1518,23 @@ def sweep(
         binormal_mode = Wire([binormal])
     else:
         binormal_mode = binormal
+    swept_solids: list[Solid] = []
     if solid_list:
         if multisection:
             raise ValueError("multisection doesn't apply when sweeping a Solid")
-        new_solids = [
-            Solid.sweep(
-                section=solid,
-                path=path_wire,
-                is_frenet=is_frenet,
-                mode=binormal_mode,
-                transition=transition,
-            )
-            for solid in solid_list
-        ]
+        # The sweep of a solid cleans its own result, and leaves alone one
+        # that cleaning would spoil, so these are not cleaned again below
+        with SkipClean() if SkipClean.clean and not clean else nullcontext():
+            swept_solids = [
+                Solid.sweep(
+                    section=solid,
+                    path=path_wire,
+                    is_frenet=is_frenet,
+                    mode=binormal_mode,
+                    transition=transition,
+                )
+                for solid in solid_list
+            ]
     if face_list:
         if multisection:
             sections = [face.outer_wire() for face in face_list]
@@ -1559,6 +1565,7 @@ def sweep(
         new_solids = [solid.clean() for solid in new_solids]
         new_shells = [shell.clean() for shell in new_shells]
         new_faces = [face for shell in new_shells for face in shell.faces()]
+    new_solids = swept_solids + new_solids
 
     if context is not None:
         context._add_to_context(*(new_solids + new_faces), clean=clean, mode=mode)

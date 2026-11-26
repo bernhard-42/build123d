@@ -150,6 +150,12 @@ class TestShapeList(unittest.TestCase):
         )
         for axis in (Axis.X, Axis.Y, Axis.Z):
             self.assertEqual(len(ShapeList([freeform]).filter_by(axis)), 0)
+        # a solid of revolution is matched by its axis, and no other solid is
+        solids = ShapeList(
+            [Solid.make_cylinder(1, 2, Plane.YZ), Solid.make_box(1, 1, 1)]
+        )
+        self.assertEqual(solids.filter_by(Axis.X), solids[:1])
+        self.assertEqual(len(solids.filter_by(Axis.Z)), 0)
 
     def test_filter_by_plane(self):
         c1 = Cylinder(1, 3)

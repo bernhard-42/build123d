@@ -32,6 +32,7 @@ from math import pi, sqrt
 from unittest.mock import patch
 
 from build123d import *
+from build123d.topology import SkipClean
 from build123d import Builder, LocationList
 
 
@@ -1092,6 +1093,17 @@ class TestSweep(unittest.TestCase):
             sweep(tool_path.part, line)
         self.assertAlmostEqual(tool_path.part.volume, 8 + 4 * 10, 5)
 
+        # clean reaches the sweep of a solid, which cleans its own result
+        self.assertEqual(len(sweep(Sphere(1), line).faces()), 3)
+        self.assertEqual(len(sweep(Sphere(1), line, clean=False).faces()), 4)
+        with SkipClean():
+            sweep(Sphere(1), line, clean=False)
+            self.assertFalse(SkipClean.clean)
+        # a sphere round a circle is not cleaned into a torus with no edge
+        ring = sweep(Pos(12, 0, 0) * Sphere(2), Edge.make_circle(12))
+        stock = Pos(-16, -16, -4) * Box(32, 32, 8, align=Align.MIN)
+        self.assertAlmostEqual((stock - ring).volume, stock.volume - ring.volume, 3)
+
         # a face of a solid is still a cross section
         end = Box(2, 2, 2).faces().sort_by(Axis.X)[0]
         self.assertAlmostEqual(sweep(end, line).volume, 4 * 10, 5)
@@ -1101,6 +1113,20 @@ class TestSweep(unittest.TestCase):
             sweep(Box(2, 2, 2), line, multisection=True)
         with self.assertRaises(ValueError):
             sweep(Box(2, 2, 2), line, is_frenet=True)
+
+        # a cutter goes round the corners of a closed path, here to mill a groove
+        tool_path = Pos(0, 0, -4) * Polyline(
+            (5, 5), (25, 5), (25, 15), (5, 15), close=True
+        )
+        cutter = Pos(5, 5, -4) * Cylinder(
+            1.5, 10, align=(Align.CENTER, Align.CENTER, Align.MIN)
+        )
+        with BuildPart() as milled:
+            Box(30, 20, 10, align=(Align.MIN, Align.MIN, Align.MAX))
+            sweep(cutter, tool_path, mode=Mode.SUBTRACT)
+        groove = 4 * (4 * 1.5 * (20 + 10) + (pi - 4) * 1.5**2)
+        self.assertTrue(milled.part.is_valid)
+        self.assertAlmostEqual(milled.part.volume, 30 * 20 * 10 - groove, 3)
 
     def test_return_is_cleaned_inside_a_builder(self):
         # Issue #451: a path of two collinear lines sweeps seams between the
