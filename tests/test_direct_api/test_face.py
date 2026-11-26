@@ -1107,9 +1107,38 @@ class TestFace(unittest.TestCase):
 
         self.assertAlmostEqual(patch4.area, 164.618, 3)
 
+    def test_make_surface_patch_interior_edges(self):
+        corners = [(0, 0), (10, 0), (10, 10), (0, 10)]
+        perimeter = [
+            Edge.make_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])
+        ]
+        crest = Edge.make_three_point_arc((2, 5), (5, 5, 3), (8, 5))
+        spine = Edge.make_three_point_arc((0, 5), (5, 5, 3), (10, 5))
+        for interior_edge in (crest, spine):
+            patch = Face.make_surface_patch(
+                edge_constraints=perimeter, interior_edges=[interior_edge]
+            )
+            self.assertEqual(len(patch.edges()), 4)
+            self.assertAlmostEqual(patch.distance_to(interior_edge @ 0.5), 0, 3)
+
+        # Ends on the circle's seam vertex; as a perimeter edge it would be
+        # chained into the boundary and cut the patch in half
+        circle = Edge.make_circle(5)
+        arc = Edge.make_three_point_arc((-5, 0), (0, 0, 3), (5, 0))
+        patch = Face.make_surface_patch(edge_constraints=[circle], interior_edges=[arc])
+        self.assertEqual(len(patch.edges()), 1)
+        self.assertAlmostEqual(patch.distance_to(arc @ 0.5), 0, 3)
+        self.assertGreater(patch.area, math.pi * 5**2)
+
     def test_make_surface_patch_error_checking(self):
         with self.assertRaises(RuntimeError):
             Face.make_surface_patch(edge_constraints=[Edge.make_line((0, 0), (1, 0))])
+
+        # Interior edges alone don't bound anything
+        with self.assertRaises(RuntimeError):
+            Face.make_surface_patch(
+                interior_edges=[Edge.make_three_point_arc((0, 0), (1, 1, 1), (2, 0))]
+            )
 
         with self.assertRaises(RuntimeError):
             Face.make_surface_patch(edge_constraints=[])
@@ -1671,26 +1700,33 @@ class TestFace(unittest.TestCase):
             Face().wrap(planar_edge, target)
 
     def test_wrap_across_the_seam(self):
-        """A face over the seam comes back as a shell of one face per period,
-        and the shell thickens and fuses as one solid"""
+        """A face over the seam comes back as one face, which thickens and
+        fuses into the solid"""
         cylinder = Cylinder(5, 10)
         surface = cylinder.faces().filter_by(GeomType.CYLINDER)[0]
         target = surface.location_at(0.0, 0.5, x_dir=(0, 1, 0))
         planar = (Rectangle(6, 3) - Circle(0.8)).face()
         wrapped = surface.wrap(planar, target)
-        self.assertIsInstance(wrapped, Shell)
-        self.assertEqual(len(wrapped.faces()), 2)
+        self.assertIsInstance(wrapped, Face)
         self.assertAlmostEqual(wrapped.area, planar.area, 4)
         raised = Solid.thicken(wrapped, 0.5)
         self.assertTrue(raised.is_valid)
         embossed = cylinder.fuse(raised)
         self.assertTrue(embossed.is_valid)
-        self.assertGreater(embossed.volume, cylinder.volume)
+        self.assertAlmostEqual(
+            embossed.volume, cylinder.volume + planar.area * 0.5, delta=0.5
+        )
+        # a helical band running over a turn is a shell of a face per period
+        band = Face(Polyline((0, 0), (3, 0), (43, 4), (40, 4), close=True))
+        helical = surface.wrap(band, target)
+        self.assertIsInstance(helical, Shell)
+        self.assertEqual(len(helical.faces()), 2)
+        self.assertAlmostEqual(helical.area, band.area, 4)
         # a wire gets a vertex where it crosses the seam
         outline = surface.wrap(planar.outer_wire(), target)
         self.assertTrue(outline.is_closed)
         self.assertEqual(len(outline.edges()), 6)
-        # but not a whole turn
+        # but not more than a whole turn
         with self.assertRaisesRegex(ValueError, "whole turn"):
             surface.wrap(Rectangle(40, 2).face(), target)
 
@@ -1715,6 +1751,20 @@ class TestFace(unittest.TestCase):
         # the planar faces are left where they were
         self.assertEqual([f.center() for f in text.faces()], before)
         self.assertEqual(surface.wrap_faces([], path), [])
+
+    def test_wrap_faces_round_a_closed_path(self):
+        # two squares 10 apart, started near the end of a circle round a cylinder
+        cylinder = Solid.make_cylinder(10, 20).faces().filter_by(GeomType.CYLINDER)[0]
+        circle = Wire([Edge.make_circle(10, Plane.XY.offset(10))])
+        squares = [Pos(x, 0) * Rectangle(2, 2).face() for x in (1, 11)]
+        first, second = cylinder.wrap_faces(squares, circle, 0.9)
+        # the second would land past the end, and is carried on from the start
+        for square, along in (
+            (first, 0.9 + 1 / circle.length),
+            (second, 11 / circle.length - 0.1),
+        ):
+            self.assertLess(abs(square.center() - circle @ along), 0.1)
+            self.assertAlmostEqual(square.area, 4, 4)
 
     def test_revolve(self):
         l1 = Edge.make_line((3, 0), (3, 2))
