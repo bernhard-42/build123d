@@ -1145,6 +1145,8 @@ class Mixin1D(Shape[TOPODS]):
                 vector2 = subset[2] - subset[0]
                 area = 0.5 * (vector1.cross(vector2).length)
                 extreme_areas[area] = subset
+            if len(points) < 3:
+                return None  # too few distinct points to fix a plane (#1639)
             # The points that create the largest area make the most accurate plane
             extremes = extreme_areas[sorted(list(extreme_areas.keys()))[-1]]
 
@@ -2045,6 +2047,11 @@ class Mixin1D(Shape[TOPODS]):
             BRepLib.BuildCurves3d_s(edge, TOLERANCE)
         for edge in hidden_edges:
             BRepLib.BuildCurves3d_s(edge, TOLERANCE)
+
+        # Drop near-zero-length edges (#1639): the cleanup below cannot
+        # handle them, and they draw nothing at this tolerance
+        visible_edges = [e for e in visible_edges if Edge(e).length > TOLERANCE]
+        hidden_edges = [e for e in hidden_edges if Edge(e).length > TOLERANCE]
 
         # convert to native shape objects, as lines, circles and ellipses
         # where the kernel returned those as splines
