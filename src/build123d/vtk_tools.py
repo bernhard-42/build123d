@@ -47,6 +47,8 @@ license:
 from typing import Any, TYPE_CHECKING
 import warnings
 
+from typing_extensions import deprecated
+
 # Optional Jupyter/VTK display support depends on Mesher for triangulation.
 # This import is part of a known lazy-import cycle in the temporary notebook
 # integration path and is safe at runtime because the display code is only
@@ -121,6 +123,7 @@ if has_vtk:
             return self.vtk_poly_data
 
 
+@deprecated("to_vtk_poly_data is deprecated and will be removed in build123d v1.0.0.")
 def to_vtk_poly_data(
     obj,
     tolerance: float | None = None,
@@ -128,6 +131,9 @@ def to_vtk_poly_data(
     normals: bool = False,
 ) -> "vtkPolyData | None":
     """Convert shape to vtkPolyData
+
+    .. deprecated::
+        VTK support will be removed in build123d v1.0.0.
 
     Args:
         tolerance: float:
@@ -169,10 +175,14 @@ def to_vtk_poly_data(
     return return_value
 
 
+@deprecated("to_vtkpoly_string is deprecated and will be removed in build123d v1.0.0.")
 def to_vtkpoly_string(
     shape: Any, tolerance: float = 1e-3, angular_tolerance: float = 0.1
 ) -> str | None:
     """to_vtkpoly_string
+
+    .. deprecated::
+        VTK support will be removed in build123d v1.0.0.
 
     Args:
         shape (Shape): object to convert
