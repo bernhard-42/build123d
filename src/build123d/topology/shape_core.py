@@ -3501,7 +3501,15 @@ class GroupBy(Generic[T, K]):
 
     # ---- Instance Methods ----
 
-    def __getitem__(self, key: int):
+    @overload
+    def __getitem__(self, key: SupportsIndex) -> ShapeList[T]: ...
+
+    @overload
+    def __getitem__(self, key: slice) -> list[ShapeList[T]]: ...
+
+    def __getitem__(
+        self, key: SupportsIndex | slice
+    ) -> ShapeList[T] | list[ShapeList[T]]:
         return self.groups[key]
 
     def __iter__(self):

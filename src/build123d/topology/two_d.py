@@ -1498,16 +1498,17 @@ class Face(Mixin2D[TopoDS_Face]):
     @classmethod
     def make_bezier_surface(
         cls,
-        points: list[list[VectorLike]],
-        weights: list[list[float]] | None = None,
+        points: Sequence[Sequence[VectorLike]],
+        weights: Sequence[Sequence[float]] | None = None,
     ) -> Face:
         """make_bezier_surface
 
         Construct a Bézier surface from the provided 2d array of points.
 
         Args:
-            points (list[list[VectorLike]]): a 2D list of control points
-            weights (list[list[float]], optional): control point weights. Defaults to None.
+            points (Sequence[Sequence[VectorLike]]): a 2D list of control points
+            weights (Sequence[Sequence[float]], optional): control point weights.
+                Defaults to None.
 
         Raises:
             ValueError: Too few control points
@@ -1797,7 +1798,7 @@ class Face(Mixin2D[TopoDS_Face]):
     @classmethod
     def make_surface_from_array_of_points(
         cls,
-        points: list[list[VectorLike]],
+        points: Sequence[Sequence[VectorLike]],
         tol: float = 1e-2,
         smoothing: tuple[float, float, float] | None = None,
         min_deg: int = 1,
@@ -1812,8 +1813,8 @@ class Face(Mixin2D[TopoDS_Face]):
         of the parameter space of the face.
 
         Args:
-            points (list[list[VectorLike]]): a 2D list of points, first dimension is V
-                parameters second is U parameters.
+            points (Sequence[Sequence[VectorLike]]): a 2D list of points, first
+                dimension is V parameters second is U parameters.
             tol (float, optional): tolerance of the algorithm. Defaults to 1e-2.
             smoothing (Tuple[float, float, float], optional): optional tuple of
                 3 weights use for variational smoothing. Defaults to None.

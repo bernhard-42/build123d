@@ -55,7 +55,16 @@ from dataclasses import dataclass, field as dataclass_field
 from itertools import product
 from math import cos, pi, sqrt
 from types import FrameType
-from typing import Any, Generic, SupportsIndex, Type, TypeVar, cast, overload
+from typing import (
+    Any,
+    Generic,
+    Protocol,
+    SupportsIndex,
+    Type,
+    TypeVar,
+    cast,
+    overload,
+)
 
 from nanocct.Standard import Standard_ConstructionError
 from typing_extensions import Self, deprecated
@@ -2163,11 +2172,19 @@ class BaseObject(metaclass=BaseObjectMeta):
 
 # Type variable representing the return type of the wrapped function
 T2 = TypeVar("T2")
+_T2_co = TypeVar("_T2_co", covariant=True)
+
+
+class _ContextSelector(Protocol[_T2_co]):
+    """A selector of the builder in context: select is optional and may be
+    given by keyword, which a plain Callable type cannot say"""
+
+    def __call__(self, select: Select = Select.ALL) -> _T2_co: ...
 
 
 def __gen_context_component_getter(
     func: Callable[[Builder, Select], T2],
-) -> Callable[[Select], T2]:
+) -> _ContextSelector[T2]:
     """
     Wraps a Builder method to automatically provide the Builder context.
 
@@ -2182,7 +2199,7 @@ def __gen_context_component_getter(
               a `Select` instance as its second argument.
 
     Returns:
-        Callable[T2]: A callable that takes only a `Select` argument and
+        A callable that takes only an optional `Select` argument and
         internally retrieves the Builder context to call the original method.
 
     Raises:

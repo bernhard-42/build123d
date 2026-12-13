@@ -2608,6 +2608,16 @@ def bend_relief(
 ) -> Shell: ...
 
 
+# A relief type held in a variable: which sizes apply isn't known until it runs
+@overload
+def bend_relief(
+    bends: Face | list[Face] | None,
+    relief_type: ReliefType,
+    *,
+    sheet_parameters: SheetMetalParameters | None = None,
+) -> Shell: ...
+
+
 def bend_relief(
     bends: Face | list[Face] | None = None,
     relief_type: ReliefType = ReliefType.ROUND,
