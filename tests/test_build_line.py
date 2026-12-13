@@ -171,6 +171,12 @@ class BuildLineTests(unittest.TestCase):
         self.assertAlmostEqual(p1, p2, 5)
         self.assertAlmostEqual(l3.tangent_at(p1), l4.tangent_at(p2), 5)
 
+        # A Curve, such as BuildLine's line, works as a Wire of its edges does
+        arcs = [CenterArc((6, 0), 2, 0, 90), CenterArc((6, 0), 2, 90, 90)]
+        to_wire = DoubleTangentArc((0, 0), (0, 1), Wire(arcs))
+        to_curve = DoubleTangentArc((0, 0), (0, 1), Curve(arcs))
+        self.assertAlmostEqual(to_curve @ 1, to_wire @ 1, 5)
+
         with BuildLine() as test:
             l5 = Polyline((20, -10), (10, 0), (20, 10))
             l6 = DoubleTangentArc((0, 0), (1, 0), l5, keep=Keep.BOTTOM)

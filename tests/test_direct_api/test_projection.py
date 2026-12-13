@@ -132,6 +132,11 @@ class TestProjection(unittest.TestCase):
         for square in block.project_faces(squares, above, start=0.2):
             self.assertAlmostEqual(square.center().Z, 20, 5)
             self.assertAlmostEqual(square.area, 4, 5)
+        for nothing in ([], Compound()):
+            with self.assertRaises(ValueError):
+                block.project_faces(nothing, rim)
+        with self.assertRaisesRegex(TypeError, "pass \\[face\\]"):
+            block.project_faces(squares[0], rim)
 
     def test_faces_round_a_closed_path(self):
         # two squares 10 apart, started near the end of a circle round a cylinder

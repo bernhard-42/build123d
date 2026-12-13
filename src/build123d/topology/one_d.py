@@ -1921,6 +1921,7 @@ class Mixin1D(Shape[TOPODS]):
         return_value: Edge | Wire | ShapeList[Edge | Wire]
 
         if closest:
+            return_value = ShapeList()  # what is returned when nothing is projected
             dist_calc = BRepExtrema_DistShapeShape()
             dist_calc.LoadS1(self.wrapped)
 
@@ -2878,7 +2879,7 @@ class Edge(Mixin1D[TopoDS_Edge]):
         normal: VectorLike = (0, 0, 1),
         angle: float = 0.0,
         lefthand: bool = False,
-    ) -> Wire:
+    ) -> Edge:
         """make_helix
 
         Make a helix with a given pitch, height and radius. By default a cylindrical surface is
@@ -2895,7 +2896,7 @@ class Edge(Mixin1D[TopoDS_Edge]):
             lefthand (bool, optional): Defaults to False.
 
         Returns:
-            Wire: helix
+            Edge: helix
         """
         # 1. build underlying cylindrical/conical surface
         if angle == 0.0:

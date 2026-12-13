@@ -1865,11 +1865,11 @@ class Face(Mixin2D[TopoDS_Face]):
     @classmethod
     def make_surface_from_curves(
         cls, wire1: Wire, wire2: Wire
-    ) -> Face:  # pragma: no cover
+    ) -> Shell:  # pragma: no cover
         ...
 
     @classmethod
-    def make_surface_from_curves(cls, *args, **kwargs) -> Face:
+    def make_surface_from_curves(cls, *args, **kwargs) -> Face | Shell:
         """make_surface_from_curves
 
         Create a ruled surface out of two edges or two wires. If wires are used then
@@ -1880,7 +1880,8 @@ class Face(Mixin2D[TopoDS_Face]):
             curve2 (Union[Edge,Wire]): opposite side of surface
 
         Returns:
-            Face: potentially non planar surface
+            Face | Shell: potentially non planar surface, a Shell when made
+            from two wires
         """
         curve1, curve2 = None, None
         if args:
@@ -3581,7 +3582,7 @@ class Shell(Mixin2D[TopoDS_Shell]):
         profile: Curve | Wire,
         angle: float,
         axis: Axis,
-    ) -> Face:
+    ) -> Shell:
         """sweep
 
         Revolve a 1D profile around an axis.

@@ -100,7 +100,7 @@ from nanocct.BRep import BRep_Tool
 from build123d.build_enums import Align, Align2D, Align3D, Extrinsic, Intrinsic
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .topology import Edge, Face, Shape, Vertex
+    from .topology import Edge, Face, Shape, ShapeList, Vertex
 
     _ShapeT = TypeVar("_ShapeT", bound=Shape)
 
@@ -657,7 +657,7 @@ class Vector:
         """Find intersection of vector and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of vector and shape"""
 
     def intersect(self, *args, **kwargs):
@@ -1038,7 +1038,7 @@ class Axis(metaclass=AxisMeta):
 
     def __and__(
         self, other: Axis | Location | Plane | VectorLike | Shape
-    ) -> Vector | Location | Axis | None:
+    ) -> Vector | Location | Axis | ShapeList | None:
         """intersect vector with other &"""
         return self.intersect(other)
 
@@ -1095,7 +1095,7 @@ class Axis(metaclass=AxisMeta):
         """Find intersection of axis and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of axis and shape"""
 
     def intersect(self, *args, **kwargs):
@@ -2230,7 +2230,7 @@ class Location:
 
     def __and__(
         self, other: Axis | Location | Plane | VectorLike | Shape
-    ) -> Vector | Location | None:
+    ) -> Vector | Location | ShapeList | None:
         """intersect axis with other &"""
         return self.intersect(other)
 
@@ -2315,7 +2315,7 @@ class Location:
         """Find intersection of location and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of location and shape"""
 
     def intersect(self, *args, **kwargs):
@@ -3847,7 +3847,7 @@ class Plane(metaclass=PlaneMeta):
         """Find intersection of plane and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of plane and shape"""
 
     def intersect(self, *args, **kwargs):

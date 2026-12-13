@@ -1117,7 +1117,13 @@ class DoubleTangentArc(BaseEdgeObject):
             dist, p1, p2 = other.distance_to_with_closest_points(circle)
             if dist > TOLERANCE:  # If they aren't touching
                 continue
-            other_axis = Axis(p1, other.tangent_at(p1))
+            # A Curve has no tangent of its own: use that of the edge touched
+            touched = (
+                other.edges().sort_by_distance(p1)[0]
+                if isinstance(other, Curve)
+                else other
+            )
+            other_axis = Axis(p1, touched.tangent_at(p1))
             circle_axis = Axis(p2, circle.tangent_at(p2))
             if other_axis.is_parallel(circle_axis, 0.05):
                 arc_centers.append(arc_center)

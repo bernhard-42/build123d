@@ -455,6 +455,9 @@ class TestMixin1D(unittest.TestCase):
         with self.assertWarns(DeprecationWarning):
             both = square.project(side, direction=(-1, 0, 0), closest=False)
         self.assertEqual(len(both), 2)
+        with self.assertWarns(DeprecationWarning):
+            missed = circle.moved(Location((50, 0, 0))).project(target, (0, 0, -1))
+        self.assertEqual(len(missed), 0)
 
     def test_is_forward(self):
         plate = Box(10, 10, 1) - Cylinder(1, 1)

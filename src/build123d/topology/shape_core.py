@@ -2266,17 +2266,24 @@ class Shape(NodeMixin, Generic[TOPODS]):
         Returns:
             ShapeList[Face]: the faces on the surface, a Shell where a face
             spans more than one face of the target
+
+        Raises:
+            TypeError: faces is neither a list nor a Compound
+            ValueError: faces is empty, as a list or as a Compound
         """
         path_length = path.length
         # The derived classes of Shape implement center
         shape_center = self.center()  # pylint: disable=no-member
 
-        if (
-            not isinstance(faces, (list, tuple))
-            and not faces.is_empty
-            and isinstance(faces.wrapped, TopoDS_Compound)
-        ):
+        if not isinstance(faces, (list, tuple)) and not faces.is_empty:
+            if not isinstance(faces.wrapped, TopoDS_Compound):
+                raise TypeError(
+                    f"faces must be a list of Faces or a Compound, not a "
+                    f"{type(faces).__name__}; to project a single face pass [face]"
+                )
             faces = faces.faces()
+        if not faces:
+            raise ValueError("There are no faces to project")
 
         first_face_min_x = faces[0].bounding_box().min.X
         target_faces = self.faces()
