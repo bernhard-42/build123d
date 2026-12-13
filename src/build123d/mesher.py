@@ -79,8 +79,6 @@ license:
     limitations under the License.
 """
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
 import ctypes
 import math
 import os
@@ -92,24 +90,30 @@ from os import PathLike, fsdecode
 from typing import Literal
 from uuid import UUID
 
-import OCP.TopAbs as ta
+import nanocct.TopAbs as ta
+import numpy as np
 from lib3mf import Lib3MF
-from OCP.BRep import BRep_Tool
-from OCP.BRepBuilderAPI import (
+from nanocct.BRepBuilderAPI import (
     BRepBuilderAPI_Copy,
     BRepBuilderAPI_MakeFace,
     BRepBuilderAPI_MakePolygon,
     BRepBuilderAPI_MakeSolid,
     BRepBuilderAPI_Sewing,
 )
-from OCP.BRepGProp import BRepGProp
-from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.gp import gp_Pnt
-from OCP.GProp import GProp_GProps
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shell
+from nanocct.BRepGProp import BRepGProp
+from nanocct.BRepMesh import BRepMesh_IncrementalMesh
+from nanocct.gp import gp_Pnt
+from nanocct.GProp import GProp_GProps
+from nanocct.Poly import Poly_MergeNodesTool
+from nanocct.TopAbs import TopAbs_ShapeEnum
+from nanocct.TopExp import TopExp_Explorer
+from nanocct.TopLoc import TopLoc_Location
+from nanocct.TopoDS import (
+    TopoDS_Compound,
+    TopoDS_Shell,
+)
+from nanocct import TopoDS
+from nanocct.BRep import BRep_Tool
 
 from build123d.build_enums import MeshType, Unit
 from build123d.geometry import TOLERANCE, Color, Location
@@ -273,7 +277,13 @@ class Mesher:
         linear_deflection: float,
         angular_deflection: float,
     ):
-        """Mesh the shape into vertices and triangles"""
+        """Mesh the shape into vertices and triangles
+
+        Each face is triangulated on its own, so the nodes along an edge are
+        repeated in every face that shares it. They are merged by position, to
+        within TOLERANCE, which gives the closed mesh a 3MF model needs, and a
+        triangle that the merge collapses is dropped.
+        """
         loc = TopLoc_Location()  # Face locations
         BRepMesh_IncrementalMesh(
             theShape=ocp_mesh.wrapped,
@@ -283,79 +293,37 @@ class Mesher:
             isInParallel=True,
         )
 
-        ocp_mesh_vertices = []
-        triangles = []
-        offset = 0
+        # A smooth angle of pi merges nodes wherever they coincide; a smaller
+        # one would keep them apart across a crease, as a display mesh wants
+        merger = Poly_MergeNodesTool(math.pi, TOLERANCE)
         skipped = 0  # faces the mesher produced no triangulation for
         for facet in ocp_mesh.faces():
-            # Triangulate the face
             poly_triangulation = BRep_Tool.Triangulation_s(facet.wrapped, loc)
             if poly_triangulation is None:
                 skipped += 1
                 continue
-            trsf = loc.Transformation()
-            # Store the vertices in the triangulated face
-            node_count = poly_triangulation.NbNodes()
-            for i in range(1, node_count + 1):
-                gp_pnt = poly_triangulation.Node(i).Transformed(trsf)
-                pnt = (gp_pnt.X(), gp_pnt.Y(), gp_pnt.Z())
-                ocp_mesh_vertices.append(pnt)
-
-            # Store the triangles from the triangulated faces
-            if not facet:
-                continue
-            facet_reversed = facet.wrapped.Orientation() == ta.TopAbs_REVERSED
-            order = [1, 3, 2] if facet_reversed else [1, 2, 3]
-            for tri in poly_triangulation.Triangles():
-                triangles.append([tri.Value(i) + offset - 1 for i in order])
-            offset += node_count
-        return ocp_mesh_vertices, triangles, skipped
+            merger.AddTriangulation(
+                poly_triangulation,
+                loc.Transformation(),
+                facet.wrapped.Orientation() == ta.TopAbs_REVERSED,
+            )
+        if merger.NbElements() == 0:
+            return [], [], skipped
+        merged = merger.Result()
+        vertices = np.array(merged.InternalNodes()).tolist()
+        triangles = (np.array(merged.InternalTriangles()) - 1).tolist()
+        return vertices, triangles, skipped
 
     @staticmethod
     def _create_3mf_mesh(
         ocp_mesh_vertices: list[tuple[float, float, float]],
         triangles: list[list[int]],
     ):
-        # Round off the vertices to avoid vertices within tolerance being
-        # considered as different vertices
-        digits = -int(round(math.log(TOLERANCE, 10), 1))
-
-        # Create vertex to index mapping directly
-        vertex_to_idx = {}
-        next_idx = 0
-        vert_table = {}
-
-        # First pass - create mapping
-        for i, (x, y, z) in enumerate(ocp_mesh_vertices):
-            key = (round(x, digits), round(y, digits), round(z, digits))
-            if key not in vertex_to_idx:
-                vertex_to_idx[key] = next_idx
-                next_idx += 1
-            vert_table[i] = vertex_to_idx[key]
-
-        # Create vertices array in one shot
-        vertices_3mf = [
-            Lib3MF.Position((ctypes.c_float * 3)(*v)) for v in vertex_to_idx
-        ]
-
-        # Pre-allocate triangles array and process in bulk
+        """Convert vertices and triangles, as _mesh_shape makes them, for lib3mf"""
+        c_float3 = ctypes.c_float * 3
         c_uint3 = ctypes.c_uint * 3
-        triangles_3mf = []
-
-        # Process triangles in bulk
-        for tri in triangles:
-            # Map indices directly without list comprehension
-            a, b, c = tri[0], tri[1], tri[2]
-            mapped_a = vert_table[a]
-            mapped_b = vert_table[b]
-            mapped_c = vert_table[c]
-
-            # Quick degenerate check without set creation
-            if mapped_a != mapped_b and mapped_b != mapped_c and mapped_c != mapped_a:
-                triangles_3mf.append(
-                    Lib3MF.Triangle(c_uint3(mapped_a, mapped_b, mapped_c))
-                )
-
+        vertices_3mf = [Lib3MF.Position(c_float3(*v)) for v in ocp_mesh_vertices]
+        triangles_3mf = [Lib3MF.Triangle(c_uint3(*tri)) for tri in triangles]
         return (vertices_3mf, triangles_3mf)
 
     def _add_color(self, b3d_shape: Shape, mesh_3mf: Lib3MF.MeshObject):
@@ -558,7 +526,7 @@ class Mesher:
         reader.ReadFromFile(file_name)
         self.unit = Mesher._map_3mf_to_b3d_unit[self.model.GetUnit()]
 
-        # Extract 3MF meshes and translate to OCP meshes
+        # Extract 3MF meshes and translate to OCCT meshes
         mesh_iterator: Lib3MF.MeshObjectIterator = self.model.GetMeshObjects()
         for _i in range(mesh_iterator.Count()):
             mesh_iterator.MoveNext()

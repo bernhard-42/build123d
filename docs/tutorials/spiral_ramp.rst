@@ -179,9 +179,9 @@ Step 4: The sweep
 In builder mode ``sweep`` takes the sketch and the line that were just
 made; in algebra mode both are passed to it.
 
-``is_frenet=True`` is what keeps the channel level. A sweep has to decide
-how the section is turned about the path at every point along it, and
-there is more than one reasonable answer. Here are the far ends of two
+``frame=SweepFrame.FRENET`` is what keeps the channel level. A sweep has to
+decide how the section is turned about the path at every point along it,
+and there is more than one reasonable answer. Here are the far ends of two
 sweeps of this section, seen end on:
 
 .. image:: /tutorials/assets/spiral_ramp/ramp_level.png
@@ -192,16 +192,17 @@ The grey one is the default. It turns the section as little as it can from
 one point to the next, and on a path that curves and climbs at once that
 lets the section roll over: half way along, the floor already leans more
 than 4° toward the centre of the spiral. The blue one is made with
-``is_frenet=True``, which takes the section's orientation from the way the
-path itself is curving. A helix always curves toward its axis, so the floor
-stays square to the axis the whole way, and level from side to side.
+``frame=SweepFrame.FRENET``, which takes the section's orientation from the
+way the path itself is curving. A helix always curves toward its axis, so
+the floor stays square to the axis the whole way, and level from side to
+side.
 
 .. note::
 
-    ``is_frenet`` suits a path that keeps curving the same way, as a helix
-    does. Where a path straightens, or bends back the other way, the
+    ``SweepFrame.FRENET`` suits a path that keeps curving the same way, as a
+    helix does. Where a path straightens, or bends back the other way, the
     direction it is curving in is undefined or reverses, and the section
-    can flip there. For such paths leave it off.
+    can flip there. For such paths leave ``frame`` at its default.
 
 ***************************
 Step 5: The footprint
@@ -290,10 +291,12 @@ extrusion has to be cut by a surface that is not flat.
 
 .. note::
 
-    :class:`~build_enums.Until` has four values, and two of them look the
+    :class:`~build_enums.Until` has five values, and two of them look the
     other way. ``NEXT`` and ``LAST`` are the first and the last surface met
     *along* the direction of the extrusion. ``PREVIOUS`` and ``FIRST`` are
     the first and the last surface met going *backward* from the sketch.
+    ``THROUGH_ALL`` stops at no surface: it carries on to the far end of
+    the target, for a cut that has to go all the way through.
     The ramp is above the footprint, so only ``NEXT`` and ``LAST`` find it,
     and ``LAST`` would carry the base up through the ramp to its top.
 
@@ -318,7 +321,7 @@ What you learned
   a sketch across it there, ready for a sweep along that line.
 * :func:`~operations_generic.sweep` has to choose how the section turns
   about the path. On a path that keeps curving one way, such as a helix,
-  ``is_frenet=True`` holds the section steady.
+  ``frame=SweepFrame.FRENET`` holds the section steady.
 * :func:`~operations_generic.project_to_plane` casts one face, or a whole
   part, onto a plane, which gives a sketch the exact shape of something
   already built.

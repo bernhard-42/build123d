@@ -34,7 +34,7 @@ from typing import TypeAlias
 
 from typing_extensions import deprecated
 
-from OCP.GccEnt import (
+from nanocct.GccEnt import (
     GccEnt_enclosed,
     GccEnt_enclosing,
     GccEnt_outside,
@@ -576,6 +576,23 @@ class SortBy(Enum):
         return f"<{self.__class__.__name__}.{self.name}>"
 
 
+class SweepFrame(Enum):
+    """How a sweep carries its section along the path
+
+    CORRECTED keeps the section square to the path with the least
+    twist. FRENET takes the section's orientation from the curvature of the
+    path, which holds it steady round a helix. FIXED carries the section
+    without turning it, so every section is parallel to the first.
+    """
+
+    CORRECTED = auto()
+    FIXED = auto()
+    FRENET = auto()
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
 class TextAlign(Enum):
     """Text Alignment"""
 
@@ -625,6 +642,7 @@ class Until(Enum):
     LAST = auto()
     PREVIOUS = auto()
     FIRST = auto()
+    THROUGH_ALL = auto()
 
     def __repr__(self):
         return f"<{self.__class__.__name__}.{self.name}>"

@@ -32,7 +32,7 @@ import unittest
 from math import atan2, degrees, gamma, pi, sqrt
 
 import pytest
-from OCP.Message import Message, Message_Gravity
+from nanocct.Message import Message, Message_Gravity
 
 from build123d import *
 from build123d.text import FONT_ASPECT, FontManager
@@ -280,6 +280,7 @@ class TestBuildSketchObjects(unittest.TestCase):
             c = Circle(20)
         self.assertEqual(c.radius, 20)
         self.assertEqual(c.arc_size, 360)
+        self.assertEqual(c.rotation, 0)
         self.assertEqual(c.align, (Align.CENTER, Align.CENTER))
         self.assertEqual(c.mode, Mode.ADD)
         self.assertAlmostEqual(test.sketch.area, pi * 20**2, 5)
@@ -290,10 +291,31 @@ class TestBuildSketchObjects(unittest.TestCase):
             c = Circle(20, arc_size=180)
         self.assertEqual(c.radius, 20)
         self.assertEqual(c.arc_size, 180)
+        self.assertEqual(c.rotation, 0)
         self.assertEqual(c.align, (Align.CENTER, Align.CENTER))
         self.assertEqual(c.mode, Mode.ADD)
         self.assertAlmostEqual(test.sketch.area, (pi * 20**2) / 2, 5)
         self.assertEqual(c.faces()[0].normal_at(), Vector(0, 0, 1))
+
+    def test_circle_rotation(self):
+        with BuildSketch() as test:
+            c = Circle(10, arc_size=180, rotation=90)
+        self.assertEqual(c.radius, 10)
+        self.assertEqual(c.arc_size, 180)
+        self.assertEqual(c.rotation, 90)
+        self.assertAlmostEqual(test.sketch.area, (pi * 10**2) / 2, 5)
+        bbox = test.sketch.bounding_box()
+        self.assertTupleAlmostEquals(bbox.min, (-5, -10, 0), 5)
+        self.assertTupleAlmostEquals(bbox.max, (5, 10, 0), 5)
+
+        full = Circle(10, rotation=45)
+        self.assertEqual(full.rotation, 45)
+        self.assertAlmostEqual(full.area, pi * 10**2, 5)
+        self.assertTupleAlmostEquals(
+            full.edges()[0].position_at(0),
+            (10 / 2**0.5, 10 / 2**0.5, 0),
+            5,
+        )
 
     def test_ellipse(self):
         with BuildSketch() as test:
@@ -320,6 +342,12 @@ class TestBuildSketchObjects(unittest.TestCase):
         points_nervure = [(0.0, 0.0), (10.0, 0.0), (0.0, 5.0)]
         riri = Polygon(points_nervure, align=Align.NONE)
         self.assertEqual(len(riri.vertices()), 3)
+
+        # Points may be lists, but a number on its own is not a point
+        from_lists = Polygon([0, 0], [1, 0], [0, 1], align=Align.NONE)
+        self.assertAlmostEqual(from_lists.area, 0.5, 5)
+        with self.assertRaisesRegex(ValueError, "is not a point"):
+            Polygon(0, 1, 2)
 
     def test_rectangle(self):
         with BuildSketch() as test:
@@ -725,6 +753,10 @@ class TestBuildSketchObjects(unittest.TestCase):
         self.assertAlmostEqual(test.sketch.area, 4.7391, 4)
         square = make_hull([(0, 0), (1, 0), Vertex(1, 1), Vector(0, 1)])
         self.assertAlmostEqual(square.area, 1, 5)
+        square = make_hull([[0, 0], [1, 0], [1, 1], [0, 1]])
+        self.assertAlmostEqual(square.area, 1, 5)
+        with self.assertRaisesRegex(ValueError, "is not a point"):
+            make_hull([(0, 0), (1, 0), 5])
         with self.assertRaises(ValueError):
             with BuildSketch():
                 make_hull()

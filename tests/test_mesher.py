@@ -16,12 +16,12 @@ from build123d.exporters3d import export_stl
 from build123d.objects_part import Box, Cylinder
 from build123d.objects_sketch import Rectangle
 from build123d.operations_part import extrude
-from build123d.topology import Compound, Part, Solid
+from build123d.topology import Compound, Face, Part, Solid, Wire
 from build123d.geometry import Axis, Color, Location, Plane, Vector, VectorLike
 from build123d.joints import RigidJoint
 from build123d.mesher import Mesher
-from OCP.BRep import BRep_Tool
-from OCP.TopLoc import TopLoc_Location
+from nanocct.BRep import BRep_Tool
+from nanocct.TopLoc import TopLoc_Location
 
 
 def temp_3mf_file():
@@ -335,6 +335,18 @@ class TestDuplicateVertices(unittest.TestCase):
 
         exporter = Mesher(unit=Unit.CM)
         exporter.add_shape(funky_box.part)  # dual vertices raise exception here
+
+
+class TestVertexMerging(unittest.TestCase):
+    def test_vertices_on_a_rounding_boundary_merge(self):
+        # #1223: 1.1640625 is on a 6 digit rounding boundary, so the same
+        # point a floating point step away used to become a second vertex
+        x, step = 1.1640625, 1.1640625000000002
+        left = Face(Wire.make_polygon([(0, 0), (x, 0), (x, 1), (0, 1)]))
+        right = Face(Wire.make_polygon([(step, 0), (2, 0), (2, 1), (step, 1)]))
+        vertices, triangles, _ = Mesher._mesh_shape(Compound([left, right]), 0.001, 0.1)
+        self.assertEqual(len(vertices), 6)
+        self.assertEqual(len(triangles), 4)
 
 
 class TestHollowImport(unittest.TestCase):

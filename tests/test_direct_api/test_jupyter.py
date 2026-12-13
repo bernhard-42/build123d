@@ -31,7 +31,9 @@ import pytest
 pytest.importorskip("vtk")
 
 import unittest
+import warnings
 
+from build123d import jupyter_tools
 from build123d.geometry import Vector
 from build123d.jupyter_tools import shape_to_html
 from build123d.vtk_tools import to_vtkpoly_string
@@ -56,6 +58,19 @@ class TestJupyter(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             shape_to_html("invalid")
+
+    def test_deprecation(self):
+        shape = Solid.make_box(1, 1, 1)
+        with self.assertWarns(DeprecationWarning):
+            to_vtkpoly_string(shape)
+
+        # The display notice is given once, however many shapes are shown
+        jupyter_tools._deprecation_shown = False
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            shape._repr_html_()
+            shape._repr_html_()
+        self.assertEqual([w.category for w in caught].count(FutureWarning), 1)
 
 
 if __name__ == "__main__":

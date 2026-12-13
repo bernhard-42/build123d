@@ -48,6 +48,7 @@ from build123d import (
     Mode,
     NumberDisplay,
     Polyline,
+    Pos,
     RadiusArc,
     Rectangle,
     Sketch,
@@ -287,6 +288,27 @@ class DimensionLineTestCase(unittest.TestCase):
         self.assertAlmostEqual(bbox.min.X, 5, 5)
         self.assertAlmostEqual(d_line.dimension, 5, 5)
         self.assertEqual(len(d_line.faces()), 7)
+
+    def test_label_placement(self):
+        path = [(0, 0, 0), (100, 0, 0)]
+        # A sketch over the middle of the path moves the label beyond its end
+        in_the_way = Pos(50, 0) * Rectangle(40, 10)
+        d_line = DimensionLine(path, draft=metric, sketch=in_the_way)
+        self.assertGreater(d_line.bounding_box().max.X, 100 + metric.arrow_length)
+
+        # With nowhere clear of the sketch the label goes where it overlaps least:
+        # in the middle when all places are covered, else where it is partly clear
+        d_line = DimensionLine(path, draft=metric, sketch=Rectangle(1000, 1000))
+        self.assertAlmostEqual(d_line.bounding_box().max.X, 100, 5)
+        partly_clear_beyond_end = Pos(-30, 0) * Rectangle(360, 10)
+        d_line = DimensionLine(path, draft=metric, sketch=partly_clear_beyond_end)
+        self.assertGreater(d_line.bounding_box().max.X, 100 + metric.arrow_length)
+
+        # A label that does not fit goes beside the only arrow drawn
+        d_line = DimensionLine(
+            [(0, 0, 0), (5, 0, 0)], draft=metric, arrows=(True, False)
+        )
+        self.assertAlmostEqual(d_line.bounding_box().max.X, 0, 5)
 
     def test_no_arrows(self):
         with self.assertRaises(ValueError):
