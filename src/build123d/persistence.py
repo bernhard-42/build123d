@@ -26,17 +26,13 @@ license:
 
 """
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
-
 import copyreg
 import io
 import struct
 
-from OCP.BinTools import BinTools
-from OCP.gp import gp_Quaternion, gp_Trsf, gp_Vec
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import (
+from nanocct.gp import gp_Quaternion, gp_Trsf, gp_Vec
+from nanocct.TopLoc import TopLoc_Location
+from nanocct.TopoDS import (
     TopoDS_Compound,
     TopoDS_CompSolid,
     TopoDS_Edge,
@@ -47,43 +43,34 @@ from OCP.TopoDS import (
     TopoDS_Vertex,
     TopoDS_Wire,
 )
+from nanocct.BinTools import BinTools
 
 from build123d.topology import downcast
 
 
-def serialize_shape(shape: TopoDS_Shape) -> bytes | None:
+def serialize_shape(shape: TopoDS_Shape) -> bytes:
     """
-    Serialize a OCP shape, this method can be used to provide a custom serialization algo for pickle
+    Serialize an OCCT shape, this method can be used to provide
+    a custom serialization algo for pickle
     """
-    if shape is None:
-        return None
-
-    bio = io.BytesIO()
-    BinTools.Write_s(shape, bio)
-    buffer = bio.getvalue()
-    return buffer
+    return BinTools.Write_s(shape)
 
 
 def deserialize_shape(buffer: bytes) -> TopoDS_Shape:
     """
     This does the opposite as serialize, it construct a TopoDS_Shape from bytes.
     """
-    if buffer is None:
-        return None
-
     shape = TopoDS_Shape()
     bio = io.BytesIO(buffer)
     BinTools.Read_s(shape, bio)
     return downcast(shape)
 
 
-def serialize_location(location: TopLoc_Location) -> bytearray | None:
+def serialize_location(location: TopLoc_Location) -> bytearray:
     """
-    Serialize a OCP location, this method can be used to provide
+    Serialize an OCCT location, this method can be used to provide
     a custom serialization algo for pickle
     """
-    if location is None:
-        return None
     transform = location.Transformation()
     translation = transform.TranslationPart()
     rotation = transform.GetRotation()
@@ -107,9 +94,6 @@ def deserialize_location(buffer: bytes) -> TopLoc_Location:
     """
     This does the opposite as serialize, it construct a TopLoc_Location from bytes.
     """
-    if buffer is None:
-        return None
-
     # Makes 4 bytes chunks (floats are 4 bytes long)
     chunks = iter(struct.iter_unpack("f", buffer))
     translation = gp_Vec(
@@ -134,18 +118,18 @@ def deserialize_location(buffer: bytes) -> TopLoc_Location:
 
 
 def reduce_shape(shape: TopoDS_Shape) -> tuple:
-    """Special function used by pickle to serialize or deserialize OCP Shapes objects"""
+    """Special function used by pickle to serialize or deserialize OCCT Shapes objects"""
     return (deserialize_shape, (serialize_shape(shape),))
 
 
 def reduce_location(location: TopLoc_Location) -> tuple:
-    """Special function used by pickle to serialize or deserialize OCP Location objects"""
+    """Special function used by pickle to serialize or deserialize OCCT Location objects"""
     return (deserialize_location, (serialize_location(location),))
 
 
 def modify_copyreg():
     """
-    Modify the copyreg so that pickle knows what to look for when it tries to pickle an OCP Shape
+    Modify the copyreg so that pickle knows what to look for when it tries to pickle an OCCT Shape
     """
     copyreg.pickle(TopoDS_Shape, reduce_shape)
     copyreg.pickle(TopoDS_Compound, reduce_shape)

@@ -57,26 +57,34 @@ from typing import Any, TYPE_CHECKING
 
 from collections.abc import Iterable
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-from OCP.BRepLib import BRepLib_FindSurface
-from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
-from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-from OCP.ShapeFix import ShapeFix_Face, ShapeFix_Shape
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopExp import TopExp_Explorer
-from OCP.collections import List_TopoDS_Shape
-from OCP.TopoDS import (
-    TopoDS,
+from nanocct.BRep import BRep_Builder
+from nanocct.BRepAdaptor import BRepAdaptor_Curve
+from nanocct.BRepCheck import BRepCheck_Analyzer
+from nanocct.BRepAlgoAPI import BRepAlgoAPI_Cut
+from nanocct.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+from nanocct.BRepClass3d import BRepClass3d_SolidClassifier
+from nanocct.BRepGProp import BRepGProp, BRepGProp_Face
+from nanocct.BRepTools import BRepTools
+from nanocct.BRepLib import BRepLib_FindSurface
+from nanocct.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+from nanocct.BRepPrimAPI import BRepPrimAPI_MakePrism
+from nanocct.GProp import GProp_GProps
+from nanocct.gp import gp_Pnt, gp_Vec
+from nanocct.ShapeFix import ShapeFix_Face, ShapeFix_Shape
+from nanocct.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum
+from nanocct.TopExp import TopExp_Explorer
+from nanocct.NCollection import NCollection_List
+from nanocct.TopoDS import (
     TopoDS_Compound,
+    TopoDS_Edge,
     TopoDS_Face,
     TopoDS_Shape,
     TopoDS_Shell,
     TopoDS_Vertex,
-    TopoDS_Edge,
     TopoDS_Wire,
 )
+from nanocct import TopoDS
+from nanocct.BRep import BRep_Tool
 from build123d.geometry import TOLERANCE, BoundBox, Vector, VectorLike
 
 from .shape_core import (
@@ -85,11 +93,111 @@ from .shape_core import (
     downcast,
     shapetype,
     _make_topods_compound_from_shapes,
+    _sew_topods_faces,
+    _topods_face_normal_at,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
     from .zero_d import Vertex  # pylint: disable=R0801
     from .one_d import Edge, Wire  # pylint: disable=R0801
+
+
+def _topods_face_position(face: TopoDS_Face, u: float, v: float) -> Vector:
+    """The point of a face at normalized (u, v), each from 0 to 1 across the
+    face's own parameter range."""
+    u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(face)
+    surface = BRep_Tool.Surface_s(face)
+    return Vector(
+        surface.Value(u_min + u * (u_max - u_min), v_min + v * (v_max - v_min))
+    )
+
+
+def _topods_face_normal(face: TopoDS_Face, u: float = 0.5, v: float = 0.5) -> Vector:
+    """The unit normal of a face at normalized (u, v), with the face's own
+    orientation: reversed faces point the other way from their surface."""
+    u_min, u_max, v_min, v_max = BRepTools.UVBounds_s(face)
+    point, normal = gp_Pnt(), gp_Vec()
+    BRepGProp_Face(face).Normal(
+        u_min + u * (u_max - u_min), v_min + v * (v_max - v_min), point, normal
+    )
+    return Vector(normal).normalized()
+
+
+def _topods_face_center(face: TopoDS_Face) -> Vector:
+    """The centre of mass of a face's area."""
+    properties = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, properties)
+    return Vector(properties.CentreOfMass())
+
+
+def _topods_point_on_face(
+    face: TopoDS_Face, point: VectorLike, tolerance: float = TOLERANCE
+) -> bool:
+    """Whether a point lies on a face, its boundary included, within a
+    tolerance."""
+    classifier = BRepClass3d_SolidClassifier(face)
+    classifier.Perform(gp_Pnt(*Vector(point)), tolerance)
+    return classifier.IsOnAFace()
+
+
+def _make_topods_shell(
+    faces: Iterable[TopoDS_Face], tolerance: float = TOLERANCE
+) -> TopoDS_Shell:
+    """One shell from faces: a single face held in a shell of its own, or
+    several sewn together.
+
+    Args:
+        faces (Iterable[TopoDS_Face]): the faces of the shell
+        tolerance (float, optional): largest gap between edges that are sewn
+            as one. Defaults to TOLERANCE.
+
+    Raises:
+        ValueError: no faces, or faces that do not sew into one shell
+    """
+    faces = list(faces)
+    if not faces:
+        raise ValueError("a shell needs at least one face")
+    if len(faces) == 1:
+        shell = TopoDS_Shell()
+        builder = BRep_Builder()
+        builder.MakeShell(shell)
+        builder.Add(shell, faces[0])
+        return shell
+    sewn = _sew_topods_faces(faces, tolerance)
+    if not isinstance(sewn, TopoDS_Shell):
+        raise ValueError("the faces do not sew into one connected shell")
+    return sewn
+
+
+def _topods_material_side(face: TopoDS_Face, edge: TopoDS_Edge) -> Vector:
+    """The direction into a face's material across one of its edges.
+
+    A valid face keeps its material on the left of every wire as it walks
+    it, holes included, so the face's normal crossed with the edge's tangent,
+    both taken at the edge's middle and the tangent as the face walks the
+    edge, points into the material. The edge is read as it occurs in the
+    face, whatever orientation, or moved copy, of it was given.
+
+    Raises:
+        ValueError: the edge is not an edge of the face
+    """
+    occurrence = None
+    explorer = TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_EDGE)
+    while explorer.More():
+        if explorer.Current().IsSame(edge):
+            occurrence = TopoDS.Edge(explorer.Current())
+            break
+        if occurrence is None and explorer.Current().IsPartner(edge):
+            occurrence = TopoDS.Edge(explorer.Current())
+        explorer.Next()
+    if occurrence is None:
+        raise ValueError("the edge is not an edge of the face")
+    curve = BRepAdaptor_Curve(occurrence)
+    point, tangent = gp_Pnt(), gp_Vec()
+    curve.D1((curve.FirstParameter() + curve.LastParameter()) / 2, point, tangent)
+    if occurrence.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
+        tangent.Reverse()
+    return _topods_face_normal_at(face, point).cross(Vector(tangent).normalized())
 
 
 def _extrude_topods_shape(obj: TopoDS_Shape, direction: VectorLike) -> TopoDS_Shape:
@@ -145,7 +253,9 @@ def _make_loft(
     nor between wires.
 
     Args:
-        wires (list[Wire]): section perimeters
+        objs (Iterable[Vertex | Wire]): section perimeters, optionally starting or
+            ending with a vertex
+        filled (bool): make a Solid rather than a Shell
         ruled (bool, optional): stepped or smooth. Defaults to False (smooth).
 
     Raises:
@@ -257,6 +367,41 @@ def _make_topods_face_from_wires(
     return TopoDS.Face(sf_f.Result())
 
 
+def _make_topods_face_on_surface(
+    surface_face: TopoDS_Face,
+    outer_wire: TopoDS_Wire,
+    inner_wires: Iterable[TopoDS_Wire] | None = None,
+) -> TopoDS_Face:
+    """A face on the surface of ``surface_face`` bounded by wires lying on it.
+
+    The surface is taken untrimmed and where the face places it, so the extent
+    of ``surface_face`` does not matter. The wires' curves are projected onto
+    it, and the face is fixed afterwards, which supplies the seam of a periodic
+    surface that the wires wrap around.
+
+    Raises:
+        ValueError: the wires do not bound a face on the surface
+        RuntimeError: the face built is not valid, as when the wires do not
+            lie on the surface
+    """
+    surface = BRep_Tool.Surface_s(surface_face)
+    face_builder = BRepBuilderAPI_MakeFace(surface, outer_wire, True)
+    for inner_wire in inner_wires or []:
+        face_builder.Add(inner_wire)
+    if not face_builder.IsDone():
+        raise ValueError(f"Cannot build face(s): {face_builder.Error()}")
+
+    sf_s = ShapeFix_Shape(face_builder.Face())
+    sf_s.Perform()
+    fixed = sf_s.Shape()
+    if fixed.ShapeType() != TopAbs_ShapeEnum.TopAbs_FACE:
+        raise RuntimeError("Cannot build face(s): the wires do not bound one face")
+    face = TopoDS.Face(fixed)
+    if not BRepCheck_Analyzer(face).IsValid():
+        raise RuntimeError("Cannot build face(s): the wires do not lie on the surface")
+    return face
+
+
 def delta(shapes_one: Iterable[Shape], shapes_two: Iterable[Shape]) -> list[Shape]:
     """Compare the OCCT objects of each list and return the differences"""
     shapes_one = list(shapes_one)
@@ -311,15 +456,15 @@ def new_edges(*objects: Shape, combined: Shape) -> ShapeList[Edge]:
         ShapeList[Edge]: new edges
     """
     # Create a list of combined object edges
-    combined_topo_edges = List_TopoDS_Shape()
+    combined_topo_edges = NCollection_List[TopoDS_Shape]()
     for edge in combined.edges():
-        if edge.wrapped is not None:
+        if not edge.is_empty:
             combined_topo_edges.Append(edge.wrapped)
 
     # Create a list of original object edges
-    original_topo_edges = List_TopoDS_Shape()
+    original_topo_edges = NCollection_List[TopoDS_Shape]()
     for edge in [e for obj in objects for e in obj.edges()]:
-        if edge.wrapped is not None:
+        if not edge.is_empty:
             original_topo_edges.Append(edge.wrapped)
 
     # Cut the original edges from the combined edges

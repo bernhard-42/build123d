@@ -28,10 +28,10 @@ license:
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, NoReturn
 
 from build123d.build_common import Builder
-from build123d.build_enums import Mode
+from build123d.build_enums import Mode, Select
 from build123d.geometry import Location, Plane
 from build123d.topology import Edge, Face, ShapeList, Sketch, Wire
 
@@ -70,12 +70,12 @@ class BuildSketch(Builder[Sketch]):
         mode: Mode = Mode.ADD,
     ):
         self.mode = mode
-        self._sketch_local: Sketch | None = None
+        self._sketch_local: Sketch = Sketch()  # nothing yet
         self.pending_edges: ShapeList[Edge] = ShapeList()
         super().__init__(*placements, mode=mode)
 
     @property
-    def sketch_local(self) -> Sketch | None:
+    def sketch_local(self) -> Sketch:
         """Get the builder's object"""
         return self._sketch_local
 
@@ -85,7 +85,7 @@ class BuildSketch(Builder[Sketch]):
         self._sketch_local = value
 
     @property
-    def _obj(self) -> Sketch | None:
+    def _obj(self) -> Sketch:
         """Alias _obj to sketch"""
         return self._sketch_local
 
@@ -99,11 +99,11 @@ class BuildSketch(Builder[Sketch]):
         """Get the placed sketch."""
         return self._output_obj()
 
-    def solids(self, *args):
+    def solids(self, select: Select = Select.ALL) -> NoReturn:
         """solids() not implemented"""
         raise NotImplementedError("solids() doesn't apply to BuildSketch")
 
-    def solid(self, *args):
+    def solid(self, select: Select = Select.ALL) -> NoReturn:
         """solid() not implemented"""
         raise NotImplementedError("solid() doesn't apply to BuildSketch")
 

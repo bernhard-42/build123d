@@ -33,6 +33,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import ezdxf
 import pytest
 
 from build123d import import_dxf
@@ -182,6 +183,75 @@ def test_import_mtext(dxf_dir: Path):
 
 
 # Regression fixtures
+
+
+@pytest.mark.parametrize(
+    "add_entity, area, bbox_min, bbox_max",
+    [
+        pytest.param(
+            lambda msp: msp.add_solid([(0, 0), (10, 0), (10, 10)]),
+            50.0,
+            (0, 0, 0),
+            (10, 10, 0),
+            id="solid-3-points",
+        ),
+        pytest.param(
+            # SOLID and TRACE store the corners in the order 0, 1, 3, 2
+            lambda msp: msp.add_solid([(0, 0), (10, 0), (0, 5), (10, 5)]),
+            50.0,
+            (0, 0, 0),
+            (10, 5, 0),
+            id="solid-4-points",
+        ),
+        pytest.param(
+            # SOLID and TRACE corners are OCS points, here mirrored in x
+            lambda msp: msp.add_solid(
+                [(1, 2), (3, 2), (1, 4)], dxfattribs={"extrusion": (0, 0, -1)}
+            ),
+            2.0,
+            (-3, 2, 0),
+            (-1, 4, 0),
+            id="solid-ocs",
+        ),
+        pytest.param(
+            lambda msp: msp.add_trace([(0, 0), (10, 0), (0, 5), (10, 5)]),
+            50.0,
+            (0, 0, 0),
+            (10, 5, 0),
+            id="trace",
+        ),
+        pytest.param(
+            lambda msp: msp.add_3dface([(0, 0, 2), (10, 0, 2), (10, 5, 2), (0, 5, 2)]),
+            50.0,
+            (0, 0, 2),
+            (10, 5, 2),
+            id="3dface-4-points",
+        ),
+        pytest.param(
+            lambda msp: msp.add_3dface([(0, 0, 0), (10, 0, 0), (10, 10, 0)]),
+            50.0,
+            (0, 0, 0),
+            (10, 10, 0),
+            id="3dface-3-points",
+        ),
+    ],
+)
+def test_import_solid_trace_3dface(
+    tmp_path: Path, add_entity, area, bbox_min, bbox_max
+):
+    doc = ezdxf.new()
+    add_entity(doc.modelspace())
+    dxf_path = tmp_path / "filled.dxf"
+    doc.saveas(dxf_path)
+
+    result = import_dxf(str(dxf_path))
+    assert len(result) == 1
+    assert isinstance(result[0], Polygon)
+    assert len(result[0].faces()) == 1
+    assert result[0].area == pytest.approx(area)
+    bbox = result[0].bounding_box()
+    assert tuple(bbox.min) == pytest.approx(bbox_min)
+    assert tuple(bbox.max) == pytest.approx(bbox_max)
 
 
 def test_import_blocks(dxf_dir: Path):
@@ -489,32 +559,175 @@ def test_convert_hatch_edge_unsupported(import_dxf_module):
         import_dxf_module._convert_hatch_edge(object(), 0.0)
 
 
+@pytest.mark.parametrize(
+    (
+        "start_angle",
+        "end_angle",
+        "ccw",
+        "expected_start",
+        "expected_mid",
+        "expected_end",
+    ),
+    [
+        # Clockwise arc in Q1: ezdxf stores angles CCW, so traversal runs end -> start
+        (
+            0.0,
+            90.0,
+            False,
+            (0.0, 10.0),
+            (10.0 * 2**0.5 / 2, 10.0 * 2**0.5 / 2),
+            (10.0, 0.0),
+        ),
+        # CCW arc crossing 0 deg sweeps through +X, not -X
+        (270.0, 90.0, True, (0.0, -10.0), (10.0, 0.0), (0.0, 10.0)),
+        # CW arc crossing 0 deg sweeps from +Y through +X to -Y
+        (270.0, 90.0, False, (0.0, 10.0), (10.0, 0.0), (0.0, -10.0)),
+    ],
+)
+def test_import_hatch_arc_edge_orientation_and_wrap(
+    start_angle: float,
+    end_angle: float,
+    ccw: bool,
+    expected_start: tuple[float, float],
+    expected_mid: tuple[float, float],
+    expected_end: tuple[float, float],
+):
+    doc = ezdxf.new()
+    hatch = doc.modelspace().add_hatch()
+    edge_path = hatch.paths.add_edge_path()
+    edge_path.add_arc(
+        center=(0.0, 0.0),
+        radius=10.0,
+        start_angle=start_angle,
+        end_angle=end_angle,
+        ccw=ccw,
+    )
+    buf = StringIO()
+    doc.write(buf)
+    buf.seek(0)
+
+    result = import_dxf(buf)
+    assert len(result) == 1
+    arc = result[0]
+    assert isinstance(arc, CenterArc)
+    assert (arc.position_at(0).X, arc.position_at(0).Y) == pytest.approx(
+        expected_start, abs=1e-6
+    )
+    assert (arc.position_at(0.5).X, arc.position_at(0.5).Y) == pytest.approx(
+        expected_mid, abs=1e-6
+    )
+    assert (arc.position_at(1).X, arc.position_at(1).Y) == pytest.approx(
+        expected_end, abs=1e-6
+    )
+
+
+def test_import_hatch_ellipse_edge_angles_and_orientation():
+    # Polar angle 45 deg on (a=10, b=2.5) intersects y=x at x = y = 10 / sqrt(17)
+    doc = ezdxf.new()
+    hatch = doc.modelspace().add_hatch()
+    edge_path = hatch.paths.add_edge_path()
+    edge_path.add_ellipse(
+        center=(0.0, 0.0),
+        major_axis=(10.0, 0.0),
+        ratio=0.25,
+        start_angle=0.0,
+        end_angle=45.0,
+        ccw=True,
+    )
+    buf = StringIO()
+    doc.write(buf)
+    buf.seek(0)
+
+    result = import_dxf(buf)
+    assert len(result) == 1
+    arc = result[0]
+    assert isinstance(arc, EllipticalCenterArc)
+    expected_xy = 10.0 / (17.0**0.5)
+    assert (arc.position_at(0).X, arc.position_at(0).Y) == pytest.approx(
+        (10.0, 0.0), abs=1e-6
+    )
+    assert (arc.position_at(1).X, arc.position_at(1).Y) == pytest.approx(
+        (expected_xy, expected_xy), abs=1e-6
+    )
+
+    # Clockwise Q1 ellipse arc: starts at (0, 5), stays in Q1, ends at (10, 0)
+    doc_cw = ezdxf.new()
+    ep_cw = doc_cw.modelspace().add_hatch().paths.add_edge_path()
+    ep_cw.add_ellipse(
+        center=(0.0, 0.0),
+        major_axis=(10.0, 0.0),
+        ratio=0.5,
+        start_angle=0.0,
+        end_angle=90.0,
+        ccw=False,
+    )
+    buf_cw = StringIO()
+    doc_cw.write(buf_cw)
+    buf_cw.seek(0)
+    arc_cw = import_dxf(buf_cw)[0]
+    assert (arc_cw.position_at(0).X, arc_cw.position_at(0).Y) == pytest.approx(
+        (0.0, 5.0), abs=1e-6
+    )
+    assert arc_cw.position_at(0.5).X > 0 and arc_cw.position_at(0.5).Y > 0
+    assert (arc_cw.position_at(1).X, arc_cw.position_at(1).Y) == pytest.approx(
+        (10.0, 0.0), abs=1e-6
+    )
+
+    # CCW wrap across 0 deg and full ellipse starting at a non-zero angle
+    doc_wrap = ezdxf.new()
+    ep_wrap = doc_wrap.modelspace().add_hatch().paths.add_edge_path()
+    ep_wrap.add_ellipse(
+        center=(0.0, 0.0),
+        major_axis=(10.0, 0.0),
+        ratio=0.5,
+        start_angle=270.0,
+        end_angle=90.0,
+        ccw=True,
+    )
+    buf_wrap = StringIO()
+    doc_wrap.write(buf_wrap)
+    buf_wrap.seek(0)
+    arc_wrap = import_dxf(buf_wrap)[0]
+    assert arc_wrap.position_at(0.5).X == pytest.approx(10.0, abs=1e-3)
+
+    doc_full = ezdxf.new()
+    ep_full = doc_full.modelspace().add_hatch().paths.add_edge_path()
+    ep_full.add_ellipse(
+        center=(0.0, 0.0),
+        major_axis=(10.0, 0.0),
+        ratio=0.5,
+        start_angle=45.0,
+        end_angle=405.0,
+        ccw=True,
+    )
+    buf_full = StringIO()
+    doc_full.write(buf_full)
+    buf_full.seek(0)
+    arc_full = import_dxf(buf_full)[0]
+    assert arc_full.is_closed
+    assert arc_full.length == pytest.approx(48.4422, rel=1e-2)
+
+
 def test_process_solid_trace_3dface(import_dxf_module):
-    vertices = {
-        "v0": SimpleNamespace(x=0.0, y=0.0, z=0.0),
-        "v1": SimpleNamespace(x=1.0, y=0.0, z=0.0),
-        "v2": SimpleNamespace(x=1.0, y=1.0, z=0.0),
-        "v3": SimpleNamespace(x=0.0, y=1.0, z=0.0),
-    }
-    entity = SimpleNamespace(dxf=SimpleNamespace(get=lambda key: vertices[key]))
+    vertices = [
+        SimpleNamespace(x=0.0, y=0.0, z=0.0),
+        SimpleNamespace(x=1.0, y=0.0, z=0.0),
+        SimpleNamespace(x=1.0, y=1.0, z=0.0),
+        SimpleNamespace(x=0.0, y=1.0, z=0.0),
+    ]
+    entity = SimpleNamespace(wcs_vertices=lambda close=False: vertices)
     result = import_dxf_module.process_solid_trace_3dface(entity)
     assert isinstance(result, Polygon)
     assert len(result.vertices()) == 4
 
 
 def test_process_solid_trace_3dface_three_vertices(import_dxf_module):
-    vertices = {
-        "v0": SimpleNamespace(x=0.0, y=0.0, z=0.0),
-        "v1": SimpleNamespace(x=1.0, y=0.0, z=0.0),
-        "v2": SimpleNamespace(x=0.0, y=1.0, z=0.0),
-    }
-
-    def get_vertex(key):
-        if key not in vertices:
-            raise AttributeError
-        return vertices[key]
-
-    entity = SimpleNamespace(dxf=SimpleNamespace(get=get_vertex))
+    vertices = [
+        SimpleNamespace(x=0.0, y=0.0, z=0.0),
+        SimpleNamespace(x=1.0, y=0.0, z=0.0),
+        SimpleNamespace(x=0.0, y=1.0, z=0.0),
+    ]
+    entity = SimpleNamespace(wcs_vertices=lambda close=False: vertices)
     result = import_dxf_module.process_solid_trace_3dface(entity)
     assert isinstance(result, Polygon)
     assert len(result.vertices()) == 3

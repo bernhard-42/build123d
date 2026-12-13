@@ -13,8 +13,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fontTools.ttLib import TTCollection, TTFont
-from OCP.TCollection import TCollection_AsciiString
+from fontTools.ttLib import TTCollection, TTFont, newTable
+from fontTools.ttLib.tables._f_v_a_r import NamedInstance
+from nanocct.TCollection import TCollection_AsciiString
 
 from build123d import available_fonts, FontStyle
 from build123d.text import FONT_ASPECT, FontInfo, FontManager
@@ -28,9 +29,9 @@ class TestFontManager(unittest.TestCase):
         manager = FontManager()
         manager.register_system_fonts()
         manager.__init__()
-    
+
     def test_persistence(self):
-        """OCP FontMgr expected to persist db over multiple instances"""
+        """OCCT FontMgr expected to persist db over multiple instances"""
         instance1 = FontManager()
         instance1.manager.ClearFontDataBase()
 
@@ -38,7 +39,7 @@ class TestFontManager(unittest.TestCase):
         src_path = Path("src/build123d")
 
         font_name = instance1.bundled_fonts[0][1]
-        font_path = (working_path.parent / src_path / instance1.bundled_path / font_name)
+        font_path = working_path.parent / src_path / instance1.bundled_path / font_name
 
         instance1.register_font(str(font_path))
 
@@ -54,7 +55,9 @@ class TestFontManager(unittest.TestCase):
         src_path = Path("src/build123d")
 
         font_name = manager.bundled_fonts[0][1]
-        font_path = (working_path.parent / src_path / manager.bundled_path / font_name).resolve()
+        font_path = (
+            working_path.parent / src_path / manager.bundled_path / font_name
+        ).resolve()
 
         font_names = manager.register_font(str(font_path))
 
@@ -88,6 +91,99 @@ class TestFontManager(unittest.TestCase):
             font_names = manager.register_font(str(fake_ttf))
 
         self.assertTrue(font_names)
+
+    def _bundled_font(self, index: int) -> TTFont:
+        manager = FontManager()
+        font_path = (
+            Path(__file__).resolve().parent.parent
+            / "src/build123d"
+            / manager.bundled_path
+            / manager.bundled_fonts[index][1]
+        )
+        return TTFont(str(font_path))
+
+    def test_font_faces_keep_their_place_in_a_collection(self):
+        """Issue #1485: the second font of a collection is face 1, not face 0."""
+        manager = FontManager()
+        collection = TTCollection()
+        collection.fonts = [self._bundled_font(0), self._bundled_font(0)]
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = str(Path(tmp_dir) / "two_fonts.ttc")
+            collection.save(path)
+
+            with patch.object(
+                manager, "_get_font_faces", wraps=manager._get_font_faces
+            ) as get_faces:
+                self.assertTrue(manager.register_font(path))
+            self.assertEqual(
+                [call.args[2] for call in get_faces.call_args_list], [0, 1]
+            )
+
+        for face_index in (0, 1):
+            (face,) = manager._get_font_faces(
+                collection.fonts[face_index], "two_fonts.ttc", face_index
+            )
+            aspect = next(a for a in FONT_ASPECT.values() if face.HasFontAspect(a))
+            self.assertEqual(face.FontFaceId(aspect), face_index)
+
+    def test_font_face_of_a_large_family(self):
+        """Issue #1485: a font giving its family both ways is named by the full
+        family and the full style, so the weights of a family stay apart."""
+        font = self._bundled_font(0)
+        names = font["name"]
+        for name_id, value in (
+            (1, "Family Black"),
+            (2, "Regular"),
+            (16, "Family"),
+            (17, "Black"),
+        ):
+            names.setName(value, name_id, 3, 1, 0x409)
+            names.setName(value, name_id, 1, 0, 0)
+        (face,) = FontManager()._get_font_faces(font, "black.ttf")
+        self.assertEqual(face.FontName().ToCString(), "Family Black")
+
+        names.names = [record for record in names.names if record.nameID != 17]
+        (face,) = FontManager()._get_font_faces(font, "black.ttf")
+        self.assertEqual(face.FontName().ToCString(), "Family")
+
+    def test_font_faces_of_a_variable_font(self):
+        """Issue #1485: one face per named instance, numbered from 1 in the
+        font's order, however many languages name each instance."""
+        font = self._bundled_font(0)
+        family = FontManager()._get_font_faces(font, "plain.ttf")[0].FontName()
+
+        names = font["name"]
+        for name_id, english, german in (
+            (256, "Light", "Leicht"),
+            (257, "Black", "Schwarz"),
+        ):
+            names.setName(german, name_id, 3, 1, 0x407)
+            names.setName(english, name_id, 3, 1, 0x409)
+        fvar = newTable("fvar")
+        fvar.axes = []
+        fvar.instances = []
+        for name_id in (257, 256):  # listed Black first, then Light
+            instance = NamedInstance()
+            instance.subfamilyNameID = name_id
+            instance.coordinates = {}
+            fvar.instances.append(instance)
+        font["fvar"] = fvar
+
+        faces = FontManager()._get_font_faces(font, "variable.ttf", 3)
+        found = []
+        for face in faces:
+            aspect = next(a for a in FONT_ASPECT.values() if face.HasFontAspect(a))
+            found.append((face.FontName().ToCString(), face.FontFaceId(aspect)))
+        base = family.ToCString()
+        self.assertEqual(found[0], (base, 3))
+        self.assertEqual(len(found), 3)
+        self.assertEqual(
+            [face_id for _, face_id in found[1:]], [3 | (1 << 16), 3 | (2 << 16)]
+        )
+        # the first record of each name is used, as for the family name
+        self.assertEqual(found[1][0], f"{base} Schwarz")
+        self.assertEqual(found[2][0], f"{base} Leicht")
 
     def test_register_corrupt_font(self):
         """A malformed font is skipped with a warning."""
@@ -124,7 +220,9 @@ class TestFontManager(unittest.TestCase):
         font_file = Path(manager.bundled_fonts[0][1])
         font_folder = font_file.parent
 
-        folder_path = (working_path.parent / src_path / manager.bundled_path / font_folder).resolve()
+        folder_path = (
+            working_path.parent / src_path / manager.bundled_path / font_folder
+        ).resolve()
 
         font_names = manager.register_folder(str(folder_path))
 
@@ -154,23 +252,28 @@ class TestFontManager(unittest.TestCase):
         self.assertIn(font_name, font_names)
 
     def test_register_system_fonts(self):
-        """Expected to register at least as many fonts from before.
-        May find more on Windows
+        """Re-registering the system fonts finds them all again.
+
+        The OCCT font manager is a process wide singleton whose content depends
+        on what ran before (OCCT's own scan, other tests), so both counts are
+        taken from the same reset state.
         """
         manager = FontManager()
+
+        def reset_fonts():
+            manager.manager.RemoveFontAlias(
+                TCollection_AsciiString("singleline"),
+                TCollection_AsciiString("Relief SingleLine Clean"),
+            )
+            manager.manager.ClearFontDataBase()
+            manager.register_system_fonts()
+            manager.__init__()  # add bundled fonts back in
+
+        reset_fonts()
         available_before = manager.available_fonts()
-
-        manager.manager.RemoveFontAlias(
-            TCollection_AsciiString("singleline"),
-            TCollection_AsciiString("Relief SingleLine CAD"),
-        )
-        manager.manager.ClearFontDataBase()
-        manager.register_system_fonts()
-
-        # add bundled fonts back in
-        manager.__init__()
-
+        reset_fonts()
         available_after = manager.available_fonts()
+        self.assertTrue(available_after)
         self.assertGreaterEqual(len(available_after), len(available_before))
 
     def test_check_font(self):
@@ -181,7 +284,9 @@ class TestFontManager(unittest.TestCase):
         src_path = Path("src/build123d")
 
         font_name = manager.bundled_fonts[0][1]
-        good_path = (working_path.parent / src_path / manager.bundled_path / font_name).resolve()
+        good_path = (
+            working_path.parent / src_path / manager.bundled_path / font_name
+        ).resolve()
 
         good_font = manager.check_font(str(good_path))
         bad_font = manager.check_font(font_name)

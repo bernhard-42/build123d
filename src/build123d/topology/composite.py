@@ -58,16 +58,16 @@ import copy
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import combinations
 from os import PathLike, fspath
-from typing import ClassVar
-from typing_extensions import Self
+from typing import ClassVar, overload
+from typing_extensions import Self, deprecated
 
 from bd_materials import FinishedMaterial
 
-import OCP.TopAbs as ta
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
-from OCP.Font import Font_SystemFont
-from OCP.gp import gp_Ax3
-from OCP.Graphic3d import (
+import nanocct.TopAbs as ta
+from nanocct.BRepAlgoAPI import BRepAlgoAPI_Fuse
+from nanocct.Font import Font_SystemFont
+from nanocct.gp import gp_Ax3
+from nanocct.Graphic3d import (
     Graphic3d_HTA_LEFT,
     Graphic3d_HTA_CENTER,
     Graphic3d_HTA_RIGHT,
@@ -76,16 +76,19 @@ from OCP.Graphic3d import (
     Graphic3d_VTA_TOP,
     Graphic3d_VTA_TOPFIRSTLINE,
 )
-from OCP.GProp import GProp_GProps
-from OCP.NCollection import NCollection_String
-from OCP.StdPrs import StdPrs_BRepTextBuilder as Font_BRepTextBuilder, StdPrs_BRepFont
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopoDS import (
-    TopoDS,
+from nanocct.GProp import GProp_GProps
+from nanocct.NCollection import NCollection_String
+from nanocct.StdPrs import (
+    StdPrs_BRepTextBuilder as Font_BRepTextBuilder,
+    StdPrs_BRepFont,
+)
+from nanocct.TopAbs import TopAbs_ShapeEnum
+from nanocct.TopoDS import (
     TopoDS_Builder,
     TopoDS_Compound,
     TopoDS_Iterator,
 )
+from nanocct import TopoDS
 from anytree import PreOrderIter
 from build123d.build_enums import Align, CenterOf, FontStyle, Select, TextAlign, Unit
 from build123d.geometry import (
@@ -100,12 +103,13 @@ from build123d.geometry import (
 )
 from build123d.text import FONT_ASPECT, FontManager
 
-from .one_d import Edge, Wire, Mixin1D
+from .one_d import Edge, Wire, Mixin1D, DrawingViewOutput
 from .history import ShapeHistory
 from .shape_core import (
     Shape,
     ShapeList,
     Joint,
+    JointDict,
     downcast,
     topods_dim,
     _make_topods_compound_from_shapes,
@@ -158,8 +162,9 @@ class Compound(Mixin3D[TopoDS_Compound]):
         """
         topods_compound: TopoDS_Compound | None
         if isinstance(obj, Iterable):
+            # empty shapes add nothing, so a compound of only those is empty
             topods_compound = _make_topods_compound_from_shapes(
-                [s.wrapped for s in obj]
+                [s.wrapped for s in obj if not s.is_empty]
             )
         else:
             topods_compound = obj
@@ -171,7 +176,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
             parent=parent,
         )
         self.material = material
-        self.joints = {} if joints is None else joints
+        self.joints = JointDict(self, joints)
         self.children = [] if children is None else children
 
     # ---- Properties ----
@@ -424,7 +429,14 @@ class Compound(Mixin3D[TopoDS_Compound]):
         if system_font.IsSingleStrokeFont() and single_line_width > 0:
             outline = [e.offset_2d(single_line_width / 2) for e in text_flat.edges()]
             outline = [_make_face(o.edges()) for o in outline]
-            text_flat = Compound([]) + outline
+            # The outlines of neighbouring strokes overlap. They are fused without
+            # the fuzzy tolerance that Compound's + applies, as with it the kernel
+            # leaves some of them overlapping instead of merging them.
+            if len(outline) > 1:
+                merged = outline[0].fuse(*outline[1:])
+                text_flat = Compound(merged.get_top_level_shapes())
+            else:
+                text_flat = Compound(outline)
             if any([not f.is_valid for f in text_flat.get_top_level_shapes()]):
                 raise ValueError(
                     "single_line_width "
@@ -487,35 +499,32 @@ class Compound(Mixin3D[TopoDS_Compound]):
 
     # ---- Instance Methods ----
 
-    def __add__(self, other: None | Shape | Iterable[Shape]) -> Compound | Wire:
+    def __add__(
+        self, other: None | Shape | Joint | Iterable[Shape | Joint]
+    ) -> Compound | Wire:
         """Combine other to self `+` operator
 
         Note that if all of the objects are connected Edges/Wires the result
-        will be a Wire, otherwise a Shape.
+        will be a Wire, otherwise a Shape. Joints among other are bound to
+        the result.
         """
+        joints, other = self._joint_operands(other)
         if self._dim == 1:
-            curve = Curve() if self._wrapped is None else Curve(self.wrapped)
+            curve = Curve() if self.is_empty else Curve(self.wrapped)
             sum1d = curve + other
             if isinstance(sum1d, Edge):
                 result1d = Curve([sum1d])._made_by(ShapeHistory.of(sum1d))
             else:
                 result1d = sum1d
             self.copy_attributes_to(result1d, ["wrapped", "_NodeMixin__children"])
-            return result1d
+            if joints and not isinstance(result1d, Compound):
+                raise TypeError("Joints cannot be added to a Wire")
+            return result1d._with_joints(joints) if joints else result1d
 
-        summands: ShapeList[Shape]
-        if other is None:
-            summands = ShapeList()
-        else:
-            summands = ShapeList(
-                shape
-                for o in ([other] if isinstance(other, Shape) else other)
-                if o is not None
-                for shape in o.get_top_level_shapes()
-            )
+        summands: ShapeList[Shape] = ShapeList(Shape._operands(other))
         # If there is nothing to add return the original object
         if not summands:
-            return self
+            return self._with_joints(joints) if joints else self
 
         brought = summands
         summands = ShapeList(
@@ -539,15 +548,14 @@ class Compound(Mixin3D[TopoDS_Compound]):
             if not isinstance(result, Compound):
                 result = Shape.make_composite([result], self._dim)
 
-        return result
+        self.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result._with_joints(joints) if joints else result
 
     def __and__(self, other: Shape | Iterable[Shape]) -> Compound:
         """Intersect other to self `&` operator"""
         # Shape.__and__ resolves any ShapeList to a single shape before
         # returning, so this only ever sees a Shape or None.
         intersection = Shape.__and__(self, other)
-        if intersection is None:
-            return Compound()
         if not isinstance(intersection, Compound):
             intersection = Shape.make_composite([intersection])
         self.copy_attributes_to(intersection, ["wrapped", "_NodeMixin__children"])
@@ -558,7 +566,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         Check if empty.
         """
 
-        return self._wrapped is not None and TopoDS_Iterator(self.wrapped).More()
+        return not self.is_empty and TopoDS_Iterator(self.wrapped).More()
 
     def __iter__(self) -> Iterator[Shape]:
         """
@@ -575,7 +583,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
     def __len__(self) -> int:
         """Return the number of subshapes"""
         count = 0
-        if self._wrapped is not None:
+        if not self.is_empty:
             for _ in self:
                 count += 1
         return count
@@ -595,7 +603,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         """Cut other to self `-` operator"""
         difference = Shape.__sub__(self, other)
         if not isinstance(difference, Compound):
-            difference = Shape.make_composite([difference])
+            difference = Shape.make_composite([difference], self._dim)
         self.copy_attributes_to(difference, ["wrapped", "_NodeMixin__children"])
 
         return difference
@@ -615,6 +623,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         Returns:
             Vector: center
         """
+        self._needs_geometry("center")
         if center_of == CenterOf.GEOMETRY:
             raise ValueError("Center of GEOMETRY is not supported for this object")
         if center_of == CenterOf.MASS:
@@ -638,15 +647,17 @@ class Compound(Mixin3D[TopoDS_Compound]):
         return shape_list[0]
 
     def compounds(self) -> ShapeList[Compound]:
-        """compounds - all the compounds in this Shape"""
-        if self._wrapped is None:
+        """compounds - all the compounds in this Shape, however deeply nested,
+        each after the compounds it holds and this one last"""
+        if self.is_empty:
             return ShapeList()
+        sub_compounds: list[Compound] = []
         if isinstance(self.wrapped, TopoDS_Compound):
             # pylint: disable=not-an-iterable
-            sub_compounds = [c for c in self if isinstance(c.wrapped, TopoDS_Compound)]
+            for member in self:
+                if isinstance(member.wrapped, TopoDS_Compound):
+                    sub_compounds.extend(member.compounds())
             sub_compounds.append(self)
-        else:
-            sub_compounds = []
         return ShapeList(sub_compounds)
 
     def do_children_intersect(
@@ -656,7 +667,8 @@ class Compound(Mixin3D[TopoDS_Compound]):
 
         Determine if any of the child objects within a Compound/assembly intersect by
         intersecting each of the shapes with each other and checking for
-        a common volume.
+        a common volume. The parts of an assembly, the nodes with their own
+        geometry, are compared at their global locations.
 
         Args:
             include_parent (bool, optional): check parent for intersections. Defaults to False.
@@ -666,12 +678,21 @@ class Compound(Mixin3D[TopoDS_Compound]):
             tuple[bool, tuple[Shape, Shape], float]:
                 do the object intersect, intersecting objects, volume of intersection
         """
-        children: list[Shape] = list(PreOrderIter(self))
-        if not include_parent:
-            children.pop(0)  # remove parent
+        # A sub-assembly always contains its own parts, so only the parts are
+        # compared, each at its global location; the reported pair holds the
+        # original objects. The placed shapes share the parts' geometry, as
+        # moved() would deep-copy the whole assembly for every part.
+        children: list[Shape] = self._parts()
+        placed: list[Shape] = [
+            Shape.cast(part.wrapped.Located(part.global_location.wrapped))
+            for part in children
+        ]
+        if include_parent:
+            children.insert(0, self)
+            placed.insert(0, Compound(placed) if placed else self)
         # children_bbox = [child.bounding_box().to_solid() for child in children]
         children_bbox = [
-            Solid.from_bounding_box(child.bounding_box()) for child in children
+            Solid.from_bounding_box(child.bounding_box()) for child in placed
         ]
         child_index_pairs = [
             tuple(map(int, comb))
@@ -684,10 +705,10 @@ class Compound(Mixin3D[TopoDS_Compound]):
                 children_bbox[child_index_pair[1]]
             )
             if bbox_intersection is not None:
-                obj_intersection = children[child_index_pair[0]].intersect(
-                    children[child_index_pair[1]]
+                obj_intersection = placed[child_index_pair[0]].intersect(
+                    placed[child_index_pair[1]]
                 )
-                if obj_intersection is not None:
+                if obj_intersection:
                     common_volume = sum(s.volume for s in obj_intersection.solids())
                     if common_volume > tolerance:
                         return (
@@ -739,10 +760,70 @@ class Compound(Mixin3D[TopoDS_Compound]):
             while iterator.More():
                 child = iterator.Value()
                 if child.ShapeType() == type_map[obj_type]:
-                    results.append(obj_type(downcast(child)))  # type: ignore
+                    results.append(obj_type(downcast(child)))  # type: ignore[arg-type, call-overload]
                 iterator.Next()
 
         return results
+
+    def _global_elements(self) -> list[Shape]:
+        """The immediate elements of this Compound, placed in global coordinates.
+
+        An assembly stores each child at a location relative to its parent, so
+        a child is copied to its global location before being compared with
+        anything outside the assembly. The copy is detached from the assembly
+        it came from: left attached, its own children would resolve their
+        global locations through ancestor locations that have already been
+        applied here.
+
+        A Compound without children is a plain OCCT compound whose sub-shapes
+        already carry the accumulated location, so they are returned as is.
+
+        Returns:
+            list[Shape]: elements positioned in global space
+        """
+        if not self.children:
+            return list(self)
+
+        # Moving each child by the locations accumulated down to this Compound
+        # leaves the child's own placement intact, however it is represented -
+        # a Vertex, for instance, carries its position in its geometry rather
+        # than in its Location.
+        base = self.global_location
+
+        # Copy each child with its own subtree but none of its ancestors, which
+        # a copy would otherwise reach through the parent link and duplicate
+        # once per child. Joints owned by an ancestor are shared rather than
+        # copied without their owner, so a child's joint connected to one
+        # stays usable.
+        outside: dict[int, object] = {}
+        for node in self.path:
+            outside[id(node)] = None
+            for joint in node.joints.values():
+                if joint.parent is node:
+                    outside[id(joint)] = joint
+
+        elements: list[Shape] = []
+        for child in self.children:
+            placed = copy.deepcopy(child, dict(outside))
+            placed.wrapped = downcast(child.wrapped.Moved(base.wrapped))
+            elements.append(placed)
+        return elements
+
+    def _parts(self) -> list[Shape]:
+        """The parts of this assembly, the nodes with their own geometry.
+
+        A Compound with children is only the sum of its children, so it is
+        represented by them. Any other node is a part, including a Solid that
+        has child parts of its own.
+
+        Returns:
+            list[Shape]: parts in pre-order, at their local locations
+        """
+        return [
+            node
+            for node in PreOrderIter(self)
+            if node is not self and not (isinstance(node, Compound) and node.children)
+        ]
 
     def _intersect(
         self,
@@ -768,13 +849,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
         # Convert geometry objects
         other = Shape.as_shape(other)
 
-        # Get self elements: assembly children or OCCT direct children
-        if self.children:
-            self_elements = [
-                c.moved(c.location.inverse() * c.global_location) for c in self.children
-            ]
-        else:
-            self_elements = list(self)
+        self_elements = self._global_elements()
         if not self_elements:
             return None
 
@@ -782,13 +857,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
 
         # Distribute over elements (OR semantics for Compound arguments)
         if isinstance(other, Compound):
-            if other.children:
-                other_elements = [
-                    c.moved(c.location.inverse() * c.global_location)
-                    for c in other.children
-                ]
-            else:
-                other_elements = list(other)
+            other_elements = other._global_elements()
         else:
             other_elements = [other]
 
@@ -801,7 +870,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
                     results.extend(intersection)
 
         # Remove duplicates using Shape's __hash__
-        unique = ShapeList(set(results))
+        unique = ShapeList(dict.fromkeys(results))
 
         return unique if unique else None
 
@@ -810,8 +879,9 @@ class Compound(Mixin3D[TopoDS_Compound]):
     ) -> ShapeList[Vertex | Edge | Face]:
         """Distribute touch over compound elements.
 
-        Iterates over elements and collects touch results. Only Solid and
-        Face elements produce boundary contacts; other shapes return empty.
+        Iterates over elements, placed in global coordinates, and collects
+        touch results. Only Solid and Face elements produce boundary contacts;
+        other shapes return empty.
 
         Args:
             other: Shape to check boundary contacts with
@@ -822,40 +892,61 @@ class Compound(Mixin3D[TopoDS_Compound]):
         """
         results: ShapeList = ShapeList()
 
-        # Get elements: assembly children or OCCT direct children
-        elements = self.children if self.children else list(self)
-
-        for elem in elements:
+        for elem in self._global_elements():
             results.extend(elem.touch(other, tolerance))
 
-        return ShapeList(set(results))
+        return ShapeList(dict.fromkeys(results))
 
+    def drawing_view(
+        self,
+        viewpoint: VectorLike,
+        up: VectorLike = (0, 0, 1),
+        look_at: VectorLike | None = None,
+        focus: float | None = None,
+    ) -> DrawingViewOutput:
+        """drawing_view
+
+        The line drawing of this shape as seen from a viewpoint: its edges,
+        split into visible and hidden by hidden-line removal.
+
+        Each line of the drawing is returned once. Edges that lie on another
+        visible edge are dropped, as are hidden edges that lie under a visible
+        one, and the remaining edges that lie on the same curve and touch or
+        overlap, such as the two copies of the join between unfused parts or
+        the pieces of an edge split by hidden-line removal, are merged into
+        one. Visible and hidden edges are merged separately.
+
+        Edges that the kernel returns as splines but which are straight,
+        circular or elliptical come back as lines, circles and ellipses.
+
+        Args:
+            viewpoint (VectorLike): where the view is taken from
+            up (VectorLike, optional): direction of the view's y axis.
+                Defaults to (0, 0, 1).
+            look_at (VectorLike, optional): point the view is centred on.
+                Defaults to None (center of shape).
+            focus (float, optional): the focal length for a perspective view.
+                Defaults to None (orthographic view).
+
+        Returns:
+            DrawingViewOutput: visible and hidden edges
+        """
+        return Mixin1D.drawing_view(self, viewpoint, up, look_at, focus)
+
+    @deprecated("project_to_viewport is deprecated; use drawing_view instead.")
     def project_to_viewport(
         self,
         viewport_origin: VectorLike,
         viewport_up: VectorLike = (0, 0, 1),
         look_at: VectorLike | None = None,
         focus: float | None = None,
-    ) -> tuple[ShapeList[Edge], ShapeList[Edge]]:
+    ) -> DrawingViewOutput:
         """project_to_viewport
 
-        Project a shape onto a viewport returning visible and hidden Edges.
-
-        Args:
-            viewport_origin (VectorLike): location of viewport
-            viewport_up (VectorLike, optional): direction of the viewport y axis.
-                Defaults to (0, 0, 1).
-            look_at (VectorLike, optional): point to look at.
-                Defaults to None (center of shape).
-            focus (float, optional): the focal length for perspective projection
-                Defaults to None (orthographic projection)
-
-        Returns:
-            tuple[ShapeList[Edge],ShapeList[Edge]]: visible & hidden Edges
+        .. deprecated::
+            Use :meth:`drawing_view` instead.
         """
-        return Mixin1D.project_to_viewport(
-            self, viewport_origin, viewport_up, look_at, focus
-        )
+        return self.drawing_view(viewport_origin, viewport_up, look_at, focus)
 
     def unwrap(self, fully: bool = True) -> Self | Shape:
         """Strip unnecessary Compound wrappers
@@ -892,24 +983,31 @@ class Compound(Mixin3D[TopoDS_Compound]):
         # If there are no elements or more than one element, return self
         return self
 
-    def _post_attach(self, parent: Compound):
-        """Method call after attaching to `parent`."""
-        logger.debug("Updated parent of %s to %s", self.label, parent.label)
-        parent._wrapped = _make_topods_compound_from_shapes(
-            [c.wrapped for c in parent.children]
-        )
+    def _rebuild_from_children(self) -> None:
+        """Rebuild the OCCT compound from the children at this Compound's location.
 
-    def _post_attach_children(self, children: Iterable[Shape]):
-        """Method call after attaching `children`."""
+        The children are placed relative to this Compound, so the new compound
+        keeps this Compound's location rather than starting at the origin.
+        """
         # _wrapped is initialized by Shape.__init__; pylint doesn't track it
         # through this hierarchy, though it does for a direct Shape subclass
         # pylint: disable=attribute-defined-outside-init
+        # pylint: disable=access-member-before-definition
+        compound = _make_topods_compound_from_shapes([c.wrapped for c in self.children])
+        compound.Location(self._wrapped.Location())
+        self._wrapped = compound
+
+    def _post_attach(self, parent: Compound):
+        """Method call after attaching to `parent`."""
+        logger.debug("Updated parent of %s to %s", self.label, parent.label)
+        parent._rebuild_from_children()
+
+    def _post_attach_children(self, children: Iterable[Shape]):
+        """Method call after attaching `children`."""
         if children:
             kids = ",".join([child.label for child in children])
             logger.debug("Adding children %s to %s", kids, self.label)
-            self._wrapped = _make_topods_compound_from_shapes(
-                [c.wrapped for c in self.children]
-            )
+            self._rebuild_from_children()
         # else:
         #     logger.debug("Adding no children to %s", self.label)
 
@@ -917,23 +1015,16 @@ class Compound(Mixin3D[TopoDS_Compound]):
         """Method call after detaching from `parent`."""
         logger.debug("Removing parent of %s (%s)", self.label, parent.label)
         if parent.children:
-            parent._wrapped = _make_topods_compound_from_shapes(
-                [c.wrapped for c in parent.children]
-            )
+            parent._rebuild_from_children()
         # else:
         #     parent.wrapped = None
 
     def _post_detach_children(self, children):
         """Method call before detaching `children`."""
-        # _wrapped is initialized by Shape.__init__; pylint doesn't track it
-        # through this hierarchy, though it does for a direct Shape subclass
-        # pylint: disable=attribute-defined-outside-init
         if children:
             kids = ",".join([child.label for child in children])
             logger.debug("Removing children %s from %s", kids, self.label)
-            self._wrapped = _make_topods_compound_from_shapes(
-                [c.wrapped for c in self.children]
-            )
+            self._rebuild_from_children()
         # else:
         #     logger.debug("Removing no children from %s", self.label)
 
@@ -963,7 +1054,7 @@ class Curve(Compound):
 
     build123d_type: ClassVar[str] = "Curve"
 
-    __add__ = Mixin1D.__add__  # type: ignore
+    __add__ = Mixin1D.__add__  # type: ignore[assignment]
     # ---- Properties ----
 
     @property
@@ -981,10 +1072,18 @@ class Curve(Compound):
         return Wire(self.edges()).tangent_at(position)
 
     def __xor__(self, position: float) -> Location:
-        """Location on wire operator ^ - only works if continuous"""
+        """Location on wire caret operator ^ - only works if continuous"""
         return Wire(self.edges()).location_at(position)
 
-    def wires(self, select: Select = Select.ALL) -> ShapeList[Wire]:  # type: ignore
+    def wire(self) -> Wire:
+        """Return the Wire created from the edges"""
+        wires = self.wires()
+        wire_count = len(wires)
+        if wire_count != 1:
+            raise ValueError(f"Expected exactly one wire, found {wire_count}")
+        return wires[0]
+
+    def wires(self, select: Select = Select.ALL) -> ShapeList[Wire]:
         """A list of wires created from the edges"""
         return Wire.combine(self.edges(select))
 
@@ -1000,8 +1099,14 @@ class Sketch(Compound):
     def _dim(self) -> int:
         return 2
 
-    def __iadd__(self, other: None | Shape | Iterable[Shape]) -> Sketch:
+    def __iadd__(self, other: None | Shape | Joint | Iterable[Shape | Joint]) -> Sketch:
         return self + other
+
+    def __sub__(self, other: None | Shape | Iterable[Shape]) -> Sketch:
+        """Cut other to self `-` operator"""
+        difference = super().__sub__(other)
+        assert isinstance(difference, Sketch)
+        return difference
 
 
 class Part(Compound):
@@ -1015,15 +1120,28 @@ class Part(Compound):
     def _dim(self) -> int:
         return 3
 
-    def __iadd__(self, other: None | Shape | Iterable[Shape]) -> Part:
+    def __iadd__(self, other: None | Shape | Joint | Iterable[Shape | Joint]) -> Part:
         return self + other
+
+    @overload
+    def __and__(self, other: Part | Solid | Iterable[Part | Solid]) -> Part: ...
+    @overload
+    def __and__(self, other: Shape | Iterable[Shape]) -> Compound: ...
+    def __and__(self, other):  # pylint: disable=useless-parent-delegation
+        """Intersect other to self `&` operator"""
+        return super().__and__(other)
+
+    def __sub__(self, other: None | Shape | Iterable[Shape]) -> Part:
+        """Cut other to self `-` operator"""
+        difference = super().__sub__(other)
+        assert isinstance(difference, Part)
+        return difference
 
 
 Shape.register_composite_factory(None, Compound)
 Shape.register_composite_factory(1, Curve)
 Shape.register_composite_factory(2, Sketch)
 Shape.register_composite_factory(3, Part)
-
 
 Shape.register_shape_constructor(ta.TopAbs_COMPOUND, Compound)
 Shape.register_shape_constructor(ta.TopAbs_COMPSOLID, Compound)

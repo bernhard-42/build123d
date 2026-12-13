@@ -28,10 +28,10 @@ license:
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, NoReturn, cast
 
 from build123d.build_common import Builder
-from build123d.build_enums import Mode
+from build123d.build_enums import Mode, Select
 from build123d.geometry import Location, Plane
 from build123d.topology import Curve, Edge, Face
 
@@ -72,15 +72,15 @@ class BuildLine(Builder[Curve]):
         placement: Face | Plane | Location = Plane.XY,
         mode: Mode = Mode.ADD,
     ):
-        self._line: Curve | None = None
+        self._line: Curve = Curve()  # nothing yet
         super().__init__(placement, mode=mode)
         if len(self.output_placements) > 1:
             raise ValueError("BuildLine only accepts one placement")
 
     @property
-    def line(self) -> Curve | None:
+    def line(self) -> Curve:
         """Get the placed line."""
-        return self._output_obj()
+        return cast(Curve, self._output_obj())
 
     @line.setter
     def line(self, value: Curve) -> None:
@@ -88,12 +88,12 @@ class BuildLine(Builder[Curve]):
         self._line = value
 
     @property
-    def line_local(self) -> Curve | None:
+    def line_local(self) -> Curve:
         """Get the line in the Builder's local construction coordinates."""
         return self._line
 
     @property
-    def _obj(self) -> Curve | None:
+    def _obj(self) -> Curve:
         """Alias _obj to line"""
         return self._line
 
@@ -102,19 +102,19 @@ class BuildLine(Builder[Curve]):
         """Set the current line"""
         self._line = value
 
-    def faces(self, *args):
+    def faces(self, select: Select = Select.ALL) -> NoReturn:
         """faces() not implemented"""
         raise NotImplementedError("faces() doesn't apply to BuildLine")
 
-    def face(self, *args):
+    def face(self, select: Select = Select.ALL) -> NoReturn:
         """face() not implemented"""
         raise NotImplementedError("face() doesn't apply to BuildLine")
 
-    def solids(self, *args):
+    def solids(self, select: Select = Select.ALL) -> NoReturn:
         """solids() not implemented"""
         raise NotImplementedError("solids() doesn't apply to BuildLine")
 
-    def solid(self, *args):
+    def solid(self, select: Select = Select.ALL) -> NoReturn:
         """solid() not implemented"""
         raise NotImplementedError("solid() doesn't apply to BuildLine")
 

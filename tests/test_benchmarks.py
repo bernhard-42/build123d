@@ -9,6 +9,7 @@ mock_module = Mock()
 mock_module.show = Mock()
 mock_module.show_object = Mock()
 mock_module.show_all = Mock()
+sys.modules["ocp_viewer"] = mock_module
 sys.modules["ocp_vscode"] = mock_module
 
 _ = pytest.importorskip("pytest_benchmark")
@@ -16,7 +17,7 @@ _ = pytest.importorskip("pytest_benchmark")
 
 def _read_docs_ttt_code(name):
     checkout_dir = Path(__file__).parent.parent
-    ttt_dir = checkout_dir / "docs/assets/ttt"
+    ttt_dir = checkout_dir / "docs/challenges/ttt"
     name = "ttt-" + name + ".py"
     with open(ttt_dir / name, "r", encoding="utf-8") as f:
         return f.read()
@@ -24,91 +25,91 @@ def _read_docs_ttt_code(name):
 
 def test_ppp_0101(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0101"))
+        exec(_read_docs_ttt_code("ppp0101"), {})
 
     benchmark(model)
 
 
 def test_ppp_0102(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0102"))
+        exec(_read_docs_ttt_code("ppp0102"), {})
 
     benchmark(model)
 
 
 def test_ppp_0103(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0103"))
+        exec(_read_docs_ttt_code("ppp0103"), {})
 
     benchmark(model)
 
 
 def test_ppp_0104(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0104"))
+        exec(_read_docs_ttt_code("ppp0104"), {})
 
     benchmark(model)
 
 
 def test_ppp_0105(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0105"))
+        exec(_read_docs_ttt_code("ppp0105"), {})
 
     benchmark(model)
 
 
 def test_ppp_0106(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0106"))
+        exec(_read_docs_ttt_code("ppp0106"), {})
 
     benchmark(model)
 
 
 def test_ppp_0107(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0107"))
+        exec(_read_docs_ttt_code("ppp0107"), {})
 
     benchmark(model)
 
 
 def test_ppp_0108(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0108"))
+        exec(_read_docs_ttt_code("ppp0108"), {})
 
     benchmark(model)
 
 
 def test_ppp_0109(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0109"))
+        exec(_read_docs_ttt_code("ppp0109"), {})
 
     benchmark(model)
 
 
 def test_ppp_0110(benchmark):
     def model():
-        exec(_read_docs_ttt_code("ppp0110"))
+        exec(_read_docs_ttt_code("ppp0110"), {})
 
     benchmark(model)
 
 
 def test_ttt_23_02_02(benchmark):
     def model():
-        exec(_read_docs_ttt_code("23-02-02-sm_hanger"))
+        exec(_read_docs_ttt_code("23-02-02-sm_hanger"), {})
 
     benchmark(model)
 
 
 def test_ttt_23_T_24(benchmark):
     def model():
-        exec(_read_docs_ttt_code("23-t-24-curved_support"))
+        exec(_read_docs_ttt_code("23-t-24-curved_support"), {})
 
     benchmark(model)
 
 
 def test_ttt_24_SPO_06(benchmark):
     def model():
-        exec(_read_docs_ttt_code("24-SPO-06-Buffer_Stand"))
+        exec(_read_docs_ttt_code("24-SPO-06-Buffer_Stand"), {})
 
     benchmark(model)
 

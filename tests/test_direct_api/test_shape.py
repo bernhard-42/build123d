@@ -29,13 +29,14 @@ license:
 # Always equal to any other object, to test that __eq__ cooperation is working
 import unittest
 import math
+import copy
 from random import uniform
 from unittest.mock import PropertyMock, patch
 
 import numpy as np
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from nanocct.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from anytree import PreOrderIter
-from build123d.build_enums import CenterOf, GeomType, Keep
+from build123d.build_enums import CenterOf, GeomType, Keep, Transition
 from build123d.geometry import (
     Axis,
     Color,
@@ -59,6 +60,7 @@ from build123d.topology import (
     Solid,
     Vertex,
     Wire,
+    DrawingViewOutput,
 )
 from build123d.topology.composite import Part
 from build123d.joints import RigidJoint
@@ -84,7 +86,7 @@ class TestShape(unittest.TestCase):
         self.assertAlmostEqual(box_bb.max.Z, 0, 5)
 
     def test_compute_mass(self):
-        self.assertAlmostEqual(Vertex().compute_mass(), 0, 5)
+        self.assertAlmostEqual(Vertex(0, 0, 0).compute_mass(), 0, 5)
 
     def test_combined_center(self):
         objs = [Solid.make_box(1, 1, 1, Plane((x, 0, 0))) for x in [-2, 1]]
@@ -192,6 +194,40 @@ class TestShape(unittest.TestCase):
         self.assertLess(s2.volume, s.volume)
         self.assertGreater(s2.volume, 0.0)
 
+    def test_split_curved_faces_by_plane(self):
+        # Issue #1035: a small piece of a curved face lies on one side of the
+        # plane while the middle of its surface lies on the other
+        spine = Edge.make_line((0, -2, 0), (0, 2, 0))
+        sections = [
+            Plane(spine ^ position) * Rotation(0, 0, twist) * Wire.make_rect(size, size)
+            for size, twist, position in zip(
+                (1, 2, 2, 1), (10, 0, 0, -10), (0, 0.33, 0.66, 1)
+            )
+        ]
+        solid = Solid.loft(sections)
+        edge = (
+            solid.edges()
+            .group_by(Edge.length)[-1]
+            .sort_by(Axis.X)[-2:]
+            .sort_by(Axis.Z)[-1]
+        )
+        faces = [f for f in solid.faces() if any(edge == e for e in f.edges())]
+        self.assertEqual(len(faces), 2)
+
+        for u_value in (0.0, 0.4):
+            plane = Plane(edge ^ u_value)
+            for face in faces:
+                with self.subTest(u_value=u_value, area=round(face.area, 2)):
+                    top, bottom = face.split(plane, keep=Keep.BOTH)
+                    self.assertIsInstance(top, Face)
+                    self.assertIsInstance(bottom, Face)
+                    self.assertAlmostEqual(top.area + bottom.area, face.area, 5)
+                    heights = lambda piece: [
+                        plane.to_local_coords(Vector(v)).Z for v in piece.vertices()
+                    ]
+                    self.assertGreater(min(heights(top)), -1e-6)
+                    self.assertLess(max(heights(bottom)), 1e-6)
+
     def test_split_by_non_planar_face(self):
         box = Solid.make_box(1, 1, 1)
         tool = Circle(1).wire()
@@ -217,6 +253,61 @@ class TestShape(unittest.TestCase):
         self.assertTrue(isinstance(split_shape, ShapeList))
         self.assertEqual(len(split_shape), 2)
 
+    def test_split_shell(self):
+        """A split shell is one connected shell in the kernel, so its faces are
+        classified and each side reassembled into a shell, or shells"""
+        shell = Box(10, 10, 10).shell()
+        top = shell.split(Plane.XY, keep=Keep.TOP)
+        self.assertIsInstance(top, Shell)
+        self.assertEqual(len(top.faces()), 5)
+        self.assertAlmostEqual(top.bounding_box().min.Z, 0, 5)
+        top, bottom = shell.split(Plane.XY, keep=Keep.BOTH)
+        self.assertEqual(len(bottom.faces()), 5)
+        self.assertAlmostEqual(bottom.bounding_box().max.Z, 0, 5)
+        self.assertAlmostEqual(top.area + bottom.area, shell.area, 5)
+        self.assertEqual(len(shell.split(Plane.XY, keep=Keep.ALL)[0].faces()), 10)
+
+        # by a face: the half-space classification
+        top = shell.split(Face.make_rect(20, 20), keep=Keep.TOP)
+        self.assertIsInstance(top, Shell)
+        self.assertEqual(len(top.faces()), 5)
+        self.assertAlmostEqual(top.bounding_box().min.Z, 0, 5)
+
+        # a side in two separate pieces is a list of shells
+        box_faces = Box(10, 10, 10).faces()
+        u_shell = Shell(box_faces.filter_by(Axis.X) + [box_faces.sort_by(Axis.Z)[0]])
+        top = u_shell.split(Plane.XY, keep=Keep.TOP)
+        self.assertIsInstance(top, list)
+        self.assertEqual([type(piece) for piece in top], [Shell, Shell])
+        self.assertTrue(all(len(piece.faces()) == 1 for piece in top))
+        bottom = u_shell.split(Plane.XY, keep=Keep.BOTTOM)
+        self.assertIsInstance(bottom, Shell)
+        self.assertEqual(len(bottom.faces()), 3)
+
+        # the shell's attributes reach the pieces
+        shell.label = "box"
+        self.assertEqual(shell.split(Plane.XY, keep=Keep.TOP).label, "box")
+
+    def test_split_wire(self):
+        """A split wire is one connected wire in the kernel, so its edges are
+        classified and each side reassembled into a wire, or wires"""
+        # Plane.XZ's normal points to -Y, so its top is the -Y side
+        wire = Wire.make_rect(10, 10)
+        top = wire.split(Plane.XZ, keep=Keep.TOP)
+        self.assertIsInstance(top, Wire)
+        self.assertEqual(len(top.edges()), 3)
+        self.assertAlmostEqual(top.bounding_box().max.Y, 0, 5)
+        top, bottom = wire.split(Plane.XZ, keep=Keep.BOTH)
+        self.assertAlmostEqual(top.length + bottom.length, wire.length, 5)
+
+        # the open side of a U gives two separate pieces, a list of wires
+        u_wire = Wire.make_polygon([(-5, 5), (-5, -5), (5, -5), (5, 5)], close=False)
+        top = u_wire.split(Plane.XZ, keep=Keep.TOP)
+        self.assertIsInstance(top, Wire)
+        self.assertEqual(len(top.edges()), 3)
+        bottom = u_wire.split(Plane.XZ, keep=Keep.BOTTOM)
+        self.assertEqual([type(piece) for piece in bottom], [Wire, Wire])
+
     def test_split_edge_by_shell(self):
         edge = Edge.make_line((-5, 0, 0), (5, 0, 0))
         tool = Wire.make_rect(4, 4)
@@ -230,6 +321,53 @@ class TestShape(unittest.TestCase):
             Box(1, 1, 1).split(Plane.XY, keep=Keep.INSIDE)
         with self.assertRaises(ValueError):
             Box(1, 1, 1).split(Plane.XY, keep=Keep.OUTSIDE)
+
+    def test_split_by_several_planes(self):
+        pieces = Box(2, 2, 2).split([Plane.XY, Plane.YZ, Plane.XZ], keep=Keep.ALL)
+        self.assertEqual(len(pieces), 8)
+        for piece in pieces:
+            self.assertAlmostEqual(piece.volume, 1, 5)
+
+        # the planes are bounded around the shape, wherever it is
+        far_box = Pos(100, 50, 20) * Box(2, 2, 2)
+        pieces = far_box.split(
+            [Plane.XY.offset(20), Plane.YZ.offset(100)], keep=Keep.ALL
+        )
+        self.assertEqual(len(pieces), 4)
+        self.assertAlmostEqual(sum(p.volume for p in pieces), 8, 5)
+
+    def test_split_by_faces_that_cross(self):
+        # Neither face divides the box on its own, and together they seal off
+        # the quadrant x > 0, z > 0 only because they are intersected with
+        # each other
+        box = Box(4, 4, 4)
+        horizontal = Pos(X=1) * Face.make_rect(4, 6, Plane.XY)  # z=0, x in [-1, 3]
+        vertical = Pos(Z=1) * Face.make_rect(6, 4, Plane.YZ)  # x=0, z in [-1, 3]
+        pieces = box.split([horizontal, vertical], keep=Keep.ALL)
+        self.assertEqual(len(pieces), 2)
+        self.assertAlmostEqual(min(p.volume for p in pieces), 2 * 4 * 2, 5)
+        self.assertAlmostEqual(max(p.volume for p in pieces), 64 - 16, 5)
+
+        # an edge is split by several tools too
+        edge = Edge.make_line((-2, 0, 0), (2, 0, 0))
+        lengths = sorted(
+            p.length for p in edge.split([Plane.YZ, Plane.YZ.offset(1)], keep=Keep.ALL)
+        )
+        self.assertEqual(len(lengths), 3)
+        self.assertAlmostEqual(lengths[-1], 2, 5)
+
+    def test_split_by_several_tools_needs_keep_all(self):
+        box = Box(1, 1, 1)
+        with self.assertRaises(ValueError):
+            box.split([Plane.XY, Plane.YZ])
+        with self.assertRaises(ValueError):
+            box.split([Plane.XY, Plane.YZ], keep=Keep.BOTH)
+        with self.assertRaises(ValueError):
+            box.split([], keep=Keep.ALL)
+        with self.assertRaises(ValueError):
+            box.split([Plane.XY, Face()], keep=Keep.ALL)
+        # a list holding one tool behaves as that tool
+        self.assertAlmostEqual(box.split([Plane.XY], keep=Keep.TOP).volume, 0.5, 5)
 
     def test_distance(self):
         sphere1 = Solid.make_sphere(1, Plane((-5, 0, 0)))
@@ -280,10 +418,36 @@ class TestShape(unittest.TestCase):
         relocated_bounding_box = Plane.XZ.from_local_coords(bounding_box)
         self.assertAlmostEqual(relocated_bounding_box.min.X, -2, 5)
         self.assertAlmostEqual(relocated_bounding_box.max.X, 2, 5)
-        self.assertAlmostEqual(relocated_bounding_box.min.Y, 0, 5)
-        self.assertAlmostEqual(relocated_bounding_box.max.Y, -1, 5)
+        self.assertAlmostEqual(relocated_bounding_box.min.Y, -1, 5)
+        self.assertAlmostEqual(relocated_bounding_box.max.Y, 0, 5)
         self.assertAlmostEqual(relocated_bounding_box.min.Z, -2, 5)
         self.assertAlmostEqual(relocated_bounding_box.max.Z, 2, 5)
+
+    def test_located_vertex(self):
+        """located() replaces a vertex's location rather than adding to it."""
+        moved = Vertex(0, 0, 0).moved(Pos(-2.5, 0, 0))
+        self.assertAlmostEqual(moved.located(Pos(1, 0, 0)).X, 1, 5)
+
+        extracted = Compound([moved]).vertices()[0]
+        self.assertAlmostEqual(extracted.located(Pos(1, 0, 0)).X, 1, 5)
+
+        box = Solid.make_box(1, 1, 1).moved(Pos(-2.5, 0, 0))
+        self.assertAlmostEqual(box.located(Pos(1, 0, 0)).bounding_box().min.X, 1, 5)
+
+    def test_copy_vertex(self):
+        """A copy of a vertex keeps its location as well as its position."""
+        moved = Vertex(1, 0, 0).moved(Pos(10, 0, 0))
+
+        reference = copy.copy(moved)
+        self.assertAlmostEqual(reference.X, 11, 5)
+        self.assertEqual(reference, moved)
+        self.assertTrue(reference.wrapped.IsPartner(moved.wrapped))
+
+        duplicate = copy.deepcopy(moved)
+        self.assertAlmostEqual(duplicate.X, 11, 5)
+        self.assertAlmostEqual(duplicate.location.position.X, 10, 5)
+        self.assertFalse(duplicate.wrapped.IsPartner(moved.wrapped))
+        self.assertAlmostEqual(duplicate.scale(2).X, moved.scale(2).X, 5)
 
     def test_is_equal(self):
         box = Solid.make_box(1, 1, 1)
@@ -305,6 +469,14 @@ class TestShape(unittest.TestCase):
         verts, triangles = box123.tessellate(1e-6)
         self.assertEqual(len(verts), 24)
         self.assertEqual(len(triangles), 12)
+
+    def test_tessellate_missing_triangulation(self):
+        """Faces without a triangulation are skipped."""
+        with patch(
+            "build123d.topology.shape_core.BRep_Tool.Triangulation_s",
+            return_value=None,
+        ):
+            self.assertEqual(Solid.make_box(1, 1, 1).tessellate(0.1), ([], []))
 
     def test_transformed(self):
         """Validate that transformed works the same as changing location"""
@@ -355,8 +527,8 @@ class TestShape(unittest.TestCase):
         box = Solid.make_box(1, 2, 3)
         zero = Solid()
 
-        self.assertIsNone(box.intersect(zero))
-        self.assertIsNone(zero.intersect(box))
+        self.assertEqual(box.intersect(zero), [])
+        self.assertEqual(zero.intersect(box), [])
 
     def test_boolean_zero_cut_multi_args(self):
         box1 = Solid.make_box(1, 1, 1)
@@ -418,31 +590,53 @@ class TestShape(unittest.TestCase):
     #     self.assertAlmostEqual(bbox1.min, bbox2.min, 5)
     #     self.assertAlmostEqual(bbox1.max, bbox2.max, 5)
 
-    def test_project_to_viewport(self):
+    def test_view(self):
         # Basic test
         box = Solid.make_box(10, 10, 10)
-        visible, hidden = box.project_to_viewport((-20, 20, 20))
+        visible, hidden = box.drawing_view((-20, 20, 20))
         self.assertEqual(len(visible), 9)
         self.assertEqual(len(hidden), 3)
 
         # Contour edges
         cyl = Solid.make_cylinder(2, 10)
-        visible, hidden = cyl.project_to_viewport((-20, 20, 20))
-        # Note that some edges are broken into two
-        self.assertEqual(len(visible), 6)
-        self.assertEqual(len(hidden), 2)
+        visible, hidden = cyl.drawing_view((-20, 20, 20))
+        # The kernel splits the circles at the silhouette, the pieces are merged
+        self.assertEqual(len(visible), 4)
+        self.assertEqual(len(hidden), 1)
 
         # Hidden contour edges
         hole = box - cyl
-        visible, hidden = hole.project_to_viewport((-20, 20, 20))
-        self.assertEqual(len(visible), 13)
-        self.assertEqual(len(hidden), 6)
+        visible, hidden = hole.drawing_view((-20, 20, 20))
+        self.assertEqual(len(visible), 12)
+        self.assertEqual(len(hidden), 5)
 
         # Outline edges
         sphere = Solid.make_sphere(5)
-        visible, hidden = sphere.project_to_viewport((-20, 20, 20))
+        visible, hidden = sphere.drawing_view((-20, 20, 20))
         self.assertEqual(len(visible), 1)
         self.assertEqual(len(hidden), 0)
+
+    def test_view_output_by_name_and_by_position(self):
+        box = Solid.make_box(10, 10, 10)
+        output = box.drawing_view((-20, 20, 20))
+        self.assertIsInstance(output, DrawingViewOutput)
+        visible, hidden = output
+        self.assertEqual(len(output.visible), 9)
+        self.assertEqual(len(output.hidden), 3)
+        self.assertEqual(output.visible, visible)
+        self.assertEqual(output.hidden, hidden)
+
+    def test_project_to_viewport_is_deprecated(self):
+        box = Solid.make_box(10, 10, 10)
+        for shape in (box, box.shell(), box.edges()[0], Compound([box])):
+            with self.subTest(shape=type(shape).__name__):
+                with self.assertWarns(DeprecationWarning):
+                    old = shape.project_to_viewport(
+                        viewport_origin=(-20, 20, 20), viewport_up=(0, 0, 1)
+                    )
+                new = shape.drawing_view((-20, 20, 20))
+                self.assertEqual(len(old.visible), len(new.visible))
+                self.assertEqual(len(old.hidden), len(new.hidden))
 
     def test_vertex(self):
         v = Edge.make_circle(1).vertex()
@@ -501,6 +695,33 @@ class TestShape(unittest.TestCase):
                 children=[Solid.make_box(1, 1, 1), Solid.make_cylinder(1, 1)]
             ).is_manifold
         )
+
+    def test_manifold_degenerate_edges(self):
+        # The poles of a sphere and the apex of a cone are edges of one face
+        box = Solid.make_box(4, 4, 4)
+        self.assertTrue(Solid.make_sphere(1).is_manifold)
+        self.assertTrue(Solid.make_cone(2, 0, 3).is_manifold)
+        self.assertTrue(box.fillet(0.5, box.edges()).is_manifold)
+        self.assertAlmostEqual(
+            Solid.make_sphere(1).shell().volume, Solid.make_sphere(1).volume, 5
+        )
+
+    def test_manifold_inconsistent_orientation(self):
+        # Issue #855: a sweep that folds over itself has two faces on every
+        # edge, but they are not consistently oriented
+        path = Wire.make_polygon([(0, 20), (20, 20), (20, 0)], close=False)
+        start = Plane(origin=(0, 20, 0), z_dir=(1, 0, 0))
+        with self.assertWarnsRegex(UserWarning, "invalid solid"):
+            folded = Solid.sweep(
+                start * Face.make_rect(40, 40), path, transition=Transition.ROUND
+            )
+        self.assertFalse(folded.is_valid)
+        self.assertFalse(folded.is_manifold)
+        unfolded = Solid.sweep(
+            start * Face.make_rect(30, 30), path, transition=Transition.ROUND
+        )
+        self.assertTrue(unfolded.is_valid)
+        self.assertTrue(unfolded.is_manifold)
 
     def test_inherit_color(self):
         # Create some objects and assign colors to them
@@ -610,7 +831,7 @@ class TestShape(unittest.TestCase):
         with self.assertRaises(ValueError):
             empty.geom_type
         self.assertIs(empty, empty.fix())
-        self.assertEqual(hash(empty), 0)
+        self.assertEqual(hash(empty), hash(Solid()))
         self.assertFalse(empty.is_same(Solid()))
         self.assertFalse(empty.is_equal(Solid()))
         self.assertTrue(empty.is_valid)
@@ -630,15 +851,11 @@ class TestShape(unittest.TestCase):
         ]
         self.assertIs(empty, empty.transform_shape(Matrix(translate_matrix)))
         self.assertIs(empty, empty.transform_geometry(Matrix(translate_matrix)))
-        with self.assertRaises(ValueError):
-            empty.locate(Location())
-
-        with self.assertRaises(ValueError):
-            empty.located(Location())
-        with self.assertRaises(ValueError):
-            empty.move(Location())
-        with self.assertRaises(ValueError):
-            empty.moved(Location())
+        # nothing is nothing wherever it is put
+        self.assertIs(empty, empty.locate(Location((1, 2, 3))))
+        self.assertTrue(empty.located(Location((1, 2, 3))).is_empty)
+        self.assertIs(empty, empty.move(Location((1, 2, 3))))
+        self.assertTrue(empty.moved(Location((1, 2, 3))).is_empty)
         # with self.assertRaises(ValueError):
         #     empty.relocate(Location())
         # with self.assertRaises(ValueError):
@@ -702,9 +919,8 @@ class TestShape(unittest.TestCase):
         self.assertAlmostEqual(rotated_line @ 1, (1, 0))
         self.assertFalse(line.wrapped.IsPartner(rotated_line.wrapped))
 
-        line._wrapped = None
-        rotated_line = line.rotate(Axis((1, 0, 0), (0, 0, 1)), 45)
-        self.assertIsNone(rotated_line._wrapped)
+        rotated_empty = Edge().rotate(Axis((1, 0, 0), (0, 0, 1)), 45)
+        self.assertTrue(rotated_empty.is_empty)
 
     def test_translate(self):
         line = Edge.make_line((0, 0), (1, 0))
@@ -718,9 +934,8 @@ class TestShape(unittest.TestCase):
         self.assertAlmostEqual(translated_line @ 1, (1, 1, 0))
         self.assertFalse(line.wrapped.IsPartner(translated_line.wrapped))
 
-        line._wrapped = None
-        translated_line = line.translate((0, 1, 0))
-        self.assertIsNone(translated_line._wrapped)
+        translated_empty = Edge().translate((0, 1, 0))
+        self.assertTrue(translated_empty.is_empty)
 
     def test_rmul_iterable_non_location(self):
         line = Edge.make_line((0, 0), (1, 0))
@@ -813,7 +1028,7 @@ class TestShapeCast(unittest.TestCase):
                 self.assertIsInstance(caller.cast(solid), Solid)
 
     def test_unregistered_type_is_reported(self):
-        from OCP.TopoDS import TopoDS_Shape
+        from nanocct.TopoDS import TopoDS_Shape
 
         registered = dict(Shape.shape_constructors)
         try:
@@ -824,7 +1039,7 @@ class TestShapeCast(unittest.TestCase):
             Shape.shape_constructors.update(registered)
 
     def test_registry_covers_every_wrapped_type(self):
-        import OCP.TopAbs as ta
+        import nanocct.TopAbs as ta
 
         expected = {
             ta.TopAbs_VERTEX,
@@ -872,7 +1087,7 @@ class TestShapeAlgebraEdges(unittest.TestCase):
         self.assertIs(solid + None, solid)
 
     def test_intersect_with_no_arguments(self):
-        self.assertIsNone(Box(1, 1, 1).intersect())
+        self.assertEqual(Box(1, 1, 1).intersect(), [])
 
     def test_intersect_yielding_disjoint_pieces(self):
         """A bar crossing two separated blocks intersects in two solids, which

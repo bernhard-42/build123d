@@ -26,10 +26,13 @@ license:
 
 """
 
+import os
+import tempfile
 import unittest
 from math import atan2, degrees, gamma, pi, sqrt
 
 import pytest
+from nanocct.Message import Message, Message_Gravity
 
 from build123d import *
 from build123d.text import FONT_ASPECT, FontManager
@@ -179,6 +182,35 @@ class TestBuildOnPlanes(unittest.TestCase):
             insert([Face.make_rect(1, 1, Plane.XZ)])
         self.assertTrue(coplanar.sketch.faces()[0].is_coplanar(Plane.XY))
 
+    def test_step_profiles_keep_placement(self):
+        """Issue #1543: profiles drawn on Plane.XZ, saved to STEP and read back
+        keep their position and orientation when inserted into sketches: the
+        profile's X maps to sketch X and its Y (world Z) to sketch Y."""
+        # The off-center hole makes a rotation or mirror of the profile detectable
+        profile = Rectangle(4, 2) - Pos(1, 0.5) * Circle(0.3)
+        offsets = [(0, 0), (30, 10)]
+        profiles = [Plane.XZ * Pos(*offset) * profile for offset in offsets]
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            imported = []
+            for i, located_profile in enumerate(profiles):
+                step_file = os.path.join(tmp_dir, f"profile_{i}.step")
+                export_step(located_profile, step_file)
+                imported.append(import_step(step_file))
+
+        for (x, y), imported_profile in zip(offsets, imported):
+            with BuildSketch() as sketch:
+                insert(imported_profile.face())
+            face = sketch.sketch.face()
+            self.assertTrue(face.is_coplanar(Plane.XY))
+            self.assertTupleAlmostEquals(face.bounding_box().size, (4, 2, 0), 5)
+            self.assertTupleAlmostEquals(
+                face.center(CenterOf.BOUNDING_BOX), (x, y, 0), 5
+            )
+            self.assertTupleAlmostEquals(
+                face.inner_wires()[0].center(CenterOf.MASS), (x + 1, y + 0.5, 0), 5
+            )
+
     def test_changing_geometry(self):
         with BuildSketch() as s:
             Rectangle(1, 2)
@@ -248,6 +280,7 @@ class TestBuildSketchObjects(unittest.TestCase):
             c = Circle(20)
         self.assertEqual(c.radius, 20)
         self.assertEqual(c.arc_size, 360)
+        self.assertEqual(c.rotation, 0)
         self.assertEqual(c.align, (Align.CENTER, Align.CENTER))
         self.assertEqual(c.mode, Mode.ADD)
         self.assertAlmostEqual(test.sketch.area, pi * 20**2, 5)
@@ -258,10 +291,31 @@ class TestBuildSketchObjects(unittest.TestCase):
             c = Circle(20, arc_size=180)
         self.assertEqual(c.radius, 20)
         self.assertEqual(c.arc_size, 180)
+        self.assertEqual(c.rotation, 0)
         self.assertEqual(c.align, (Align.CENTER, Align.CENTER))
         self.assertEqual(c.mode, Mode.ADD)
         self.assertAlmostEqual(test.sketch.area, (pi * 20**2) / 2, 5)
         self.assertEqual(c.faces()[0].normal_at(), Vector(0, 0, 1))
+
+    def test_circle_rotation(self):
+        with BuildSketch() as test:
+            c = Circle(10, arc_size=180, rotation=90)
+        self.assertEqual(c.radius, 10)
+        self.assertEqual(c.arc_size, 180)
+        self.assertEqual(c.rotation, 90)
+        self.assertAlmostEqual(test.sketch.area, (pi * 10**2) / 2, 5)
+        bbox = test.sketch.bounding_box()
+        self.assertTupleAlmostEquals(bbox.min, (-5, -10, 0), 5)
+        self.assertTupleAlmostEquals(bbox.max, (5, 10, 0), 5)
+
+        full = Circle(10, rotation=45)
+        self.assertEqual(full.rotation, 45)
+        self.assertAlmostEqual(full.area, pi * 10**2, 5)
+        self.assertTupleAlmostEquals(
+            full.edges()[0].position_at(0),
+            (10 / 2**0.5, 10 / 2**0.5, 0),
+            5,
+        )
 
     def test_ellipse(self):
         with BuildSketch() as test:
@@ -288,6 +342,12 @@ class TestBuildSketchObjects(unittest.TestCase):
         points_nervure = [(0.0, 0.0), (10.0, 0.0), (0.0, 5.0)]
         riri = Polygon(points_nervure, align=Align.NONE)
         self.assertEqual(len(riri.vertices()), 3)
+
+        # Points may be lists, but a number on its own is not a point
+        from_lists = Polygon([0, 0], [1, 0], [0, 1], align=Align.NONE)
+        self.assertAlmostEqual(from_lists.area, 0.5, 5)
+        with self.assertRaisesRegex(ValueError, "is not a point"):
+            Polygon(0, 1, 2)
 
     def test_rectangle(self):
         with BuildSketch() as test:
@@ -371,17 +431,39 @@ class TestBuildSketchObjects(unittest.TestCase):
             with BuildSketch():
                 RegularPolygon(1, 2)
 
-    def test_slot_arc(self):
+    def test_slot_curve(self):
         with BuildSketch() as test:
             with BuildLine(mode=Mode.PRIVATE) as l:
                 RadiusArc((0, 0), (5, 0), radius=4)
-            s = SlotArc(arc=l.edges()[0], height=1, rotation=45)
-        self.assertEqual(type(s.arc), Edge)
+            s = SlotCurve(curve=l.edges()[0], height=1, rotation=45)
+        self.assertEqual(type(s.curve), Edge)
         self.assertEqual(s.slot_height, 1)
         self.assertEqual(s.rotation, 45)
         self.assertEqual(s.mode, Mode.ADD)
         self.assertAlmostEqual(test.sketch.area, 6.186450426893698, 5)
         self.assertEqual(s.faces()[0].normal_at(), Vector(0, 0, 1))
+
+    def test_slot_curve_along_a_polyline(self):
+        """The center line is any Edge or Wire, not only an arc."""
+        with BuildSketch() as test:
+            with BuildLine(mode=Mode.PRIVATE) as l:
+                Polyline((0, 0), (4, 0), (4, 3))
+            SlotCurve(l.wires()[0], height=1)
+        # two straight runs with round ends, less what rounding the outer
+        # corner takes off a square one
+        self.assertAlmostEqual(
+            test.sketch.area, 7 + pi * 0.5**2 - (0.5**2 - pi * 0.5**2 / 4), 5
+        )
+
+    def test_slot_arc_is_deprecated(self):
+        """SlotArc still works, as SlotCurve with the old keyword, but warns."""
+        arc = RadiusArc((0, 0), (5, 0), radius=4)
+        with self.assertWarnsRegex(DeprecationWarning, "use SlotCurve"):
+            s = SlotArc(arc=arc, height=1, rotation=45)
+        self.assertIsInstance(s, SlotCurve)
+        self.assertIs(s.arc, arc)
+        self.assertEqual(s.slot_height, 1)
+        self.assertAlmostEqual(s.area, 6.186450426893698, 5)
 
     def test_slot_center_point(self):
         with BuildSketch() as test:
@@ -490,10 +572,20 @@ class TestBuildSketchObjects(unittest.TestCase):
 
     def test_text_resolved_font_attributes(self):
         requested_font = "__missing_build123d_font__"
-        resolved_font = FontManager().find_font(requested_font, FontStyle.REGULAR)
 
-        text = Text("test", 2, font=requested_font)
-        compound = Compound.make_text("test", 2, font=requested_font)
+        # The missing font is the point of this test; keep OCCT from writing
+        # its "unable to find font" warning to the console for each lookup
+        printers = list(Message.DefaultMessenger_s().Printers())
+        saved_levels = [printer.GetTraceLevel() for printer in printers]
+        for printer in printers:
+            printer.SetTraceLevel(Message_Gravity.Message_Fail)
+        try:
+            resolved_font = FontManager().find_font(requested_font, FontStyle.REGULAR)
+            text = Text("test", 2, font=requested_font)
+            compound = Compound.make_text("test", 2, font=requested_font)
+        finally:
+            for printer, level in zip(printers, saved_levels):
+                printer.SetTraceLevel(level)
 
         self.assertEqual(text.font, resolved_font.FontName().ToCString())
         self.assertEqual(
@@ -514,11 +606,21 @@ class TestBuildSketchObjects(unittest.TestCase):
         singlelinewidth = Text("test", font_size, "singleline", single_line_width=1)
         self.assertEqual(singlelinewidth.single_line_width, 1)
 
+        # Issue #1238: the outlines of the strokes merge into one face per glyph
+        for width in (0.4, 1.0, 1.2):
+            with self.subTest(width=width):
+                digits = Text("123", font_size, "singleline", single_line_width=width)
+                self.assertEqual(len(digits.faces()), 3)
+                self.assertTrue(digits.is_valid)
+
         with self.assertRaises(ValueError):
             Text("test", font_size, "singleline", single_line_width=0)
 
-        with self.assertRaises(ValueError):
-            Text("the quick brown fox", font_size, "singleline", single_line_width=6)
+    def test_text_singleline_wide(self):
+        # Strokes wide enough to run into each other fuse into one outline
+        wide = Text("the quick brown fox", 10, "singleline", single_line_width=6)
+        self.assertEqual(len(wide.faces()), 1)
+        self.assertTrue(wide.is_valid)
 
     def test_text_exceptions(self):
         with self.assertRaises(ValueError):
@@ -636,6 +738,25 @@ class TestBuildSketchObjects(unittest.TestCase):
                 Circle(7)
             make_hull(test.edges())
         self.assertAlmostEqual(test.sketch.area, 577.8808, 4)
+        with BuildSketch() as test:
+            Circle(1)
+            make_hull([Vertex(0, 3), *test.edges()])
+        self.assertAlmostEqual(test.sketch.area, 4.7391, 4)
+        teardrop = make_hull([Vertex(0, 3), CenterArc((0, 0), 1, 0, 360)])
+        self.assertAlmostEqual(teardrop.area, 4.7391, 4)
+        # points can be given as coordinates, alone or mixed with shapes
+        teardrop = make_hull([(0, 3), CenterArc((0, 0), 1, 0, 360)])
+        self.assertAlmostEqual(teardrop.area, 4.7391, 4)
+        with BuildSketch() as test:
+            Circle(1)
+            make_hull([Vector(0, 3), *test.edges()])
+        self.assertAlmostEqual(test.sketch.area, 4.7391, 4)
+        square = make_hull([(0, 0), (1, 0), Vertex(1, 1), Vector(0, 1)])
+        self.assertAlmostEqual(square.area, 1, 5)
+        square = make_hull([[0, 0], [1, 0], [1, 1], [0, 1]])
+        self.assertAlmostEqual(square.area, 1, 5)
+        with self.assertRaisesRegex(ValueError, "is not a point"):
+            make_hull([(0, 0), (1, 0), 5])
         with self.assertRaises(ValueError):
             with BuildSketch():
                 make_hull()
@@ -678,8 +799,8 @@ class TestBuildSketchObjects(unittest.TestCase):
         with self.assertRaises(ValueError):
             full_round(face.edges()[0])
 
-        positive = full_round(trap.edges().sort_by(SortBy.LENGTH)[0])
-        negative = full_round(trap.edges().sort_by(SortBy.LENGTH)[0], invert=True)
+        positive = full_round(trap.edges().sort_by(Edge.length)[0])
+        negative = full_round(trap.edges().sort_by(Edge.length)[0], invert=True)
         self.assertLess(negative.face().area, positive.face().area)
 
         rect = Rectangle(34, 10)

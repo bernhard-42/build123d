@@ -31,17 +31,18 @@ import copy
 import math
 import random
 import unittest
+import warnings
 
-from OCP.gp import gp_Ax2
-from OCP.TopoDS import TopoDS_Builder, TopoDS_CompSolid
+from nanocct.gp import gp_Ax2
+from nanocct.TopoDS import TopoDS_Builder, TopoDS_CompSolid
 import numpy as np
-from OCP.BRepGProp import BRepGProp
-from OCP.GProp import GProp_GProps
+from nanocct.BRepGProp import BRepGProp
+from nanocct.GProp import GProp_GProps
 from build123d.build_common import Locations
-from build123d.build_enums import Align, GeomType, Mode
+from build123d.build_enums import Align, Extrinsic, GeomType, Intrinsic, Mode
 from build123d.build_part import BuildPart
 from build123d.build_sketch import BuildSketch
-from build123d.geometry import Axis, Location, Plane, Pos, Vector
+from build123d.geometry import Axis, Location, Plane, Pos, Rotation, Vector
 from build123d.objects_part import Box, Cylinder
 from build123d.objects_sketch import Circle, Rectangle
 from build123d.operations_generic import fillet, insert
@@ -204,7 +205,7 @@ class TestPlane(unittest.TestCase):
 
         # can be instantiated from planar faces of surface types other than Geom_Plane
         # this loft creates the trapezoid faces of type Geom_BSplineSurface
-        lofted_solid = Solid.make_loft(
+        lofted_solid = Solid.loft(
             [
                 Rectangle(3, 1).wire(),
                 Pos(0, 0, 1) * Rectangle(1, 1).wire(),
@@ -450,6 +451,19 @@ class TestPlane(unittest.TestCase):
             Vector(Plane.YZ.to_local_coords(vertex)), (v_y, v_z, v_x), 5
         )
 
+    def test_localize_bound_box(self):
+        """A box is its own bounding box, so its bounding box moved to a plane
+        is the bounding box of the box moved to that plane"""
+        box = Solid.make_box(1, 2, 3)
+        for plane in (Plane.XZ, Plane((1, 2, 3), x_dir=(1, 1, 0), z_dir=(1, -1, 1))):
+            with self.subTest(plane=plane):
+                local = plane.to_local_coords(box.bounding_box())
+                expected = plane.to_local_coords(box).bounding_box()
+                self.assertAlmostEqual(local.min, expected.min, 5)
+                self.assertAlmostEqual(local.max, expected.max, 5)
+                empty = plane.to_local_coords(Solid().bounding_box())
+                self.assertTrue(empty.is_empty)
+
     def test_repr(self):
         # note that input directions are not orthogonal so x_dir won't show up as-is.
         self.assertEqual(
@@ -519,6 +533,49 @@ class TestPlane(unittest.TestCase):
             extrude(amount=-1, mode=Mode.SUBTRACT)
         self.assertAlmostEqual(p.part.volume, b.volume - 2**2 * 1, 5)
 
+    def test_shift_origin_local_tuple(self):
+        plane = Plane((10, 20, 30), x_dir=(0, 1, 0), z_dir=(1, 0, 0))
+        for point, expected in (
+            ((0, 0), (10, 20, 30)),
+            ((1, 2), (10, 21, 32)),
+            ((-2, 3), (10, 18, 33)),
+        ):
+            with self.subTest(point=point):
+                shifted = plane.shift_origin(point)
+                self.assertEqual(shifted.origin, Vector(expected))
+                self.assertEqual(shifted.x_dir, plane.x_dir)
+                self.assertEqual(shifted.z_dir, plane.z_dir)
+        self.assertEqual(plane.origin, Vector(10, 20, 30))
+
+    def test_shift_origin_local_tuple_isometric(self):
+        plane = Plane.isometric.offset(10)
+        shifted = plane.shift_origin((1, 2))
+        self.assertEqual(shifted.origin, plane.origin + plane.x_dir + 2 * plane.y_dir)
+        self.assertEqual(shifted.x_dir, plane.x_dir)
+        self.assertEqual(shifted.z_dir, plane.z_dir)
+
+    def test_shift_origin_local_tuple_transition_warning(self):
+        # warns only where the old global reading was valid and differs
+        with self.assertWarns(FutureWarning):
+            shifted = Plane.YX.shift_origin((1, 2))
+        self.assertEqual(shifted.origin, Vector(2, 1, 0))
+        with self.assertWarns(FutureWarning):
+            Plane.XY.shift_origin((5, 5)).shift_origin((1, 2))
+        # same point either way, or the old reading was not in the plane: silent
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertEqual(Plane.XY.shift_origin((1, 2)).origin, Vector(1, 2, 0))
+            Plane.isometric.offset(10).shift_origin((1, 2))
+
+    def test_shift_origin_global_points(self):
+        plane = Plane((10, 20, 30), x_dir=(0, 1, 0), z_dir=(1, 0, 0))
+        for point in ((10, 1, 2), Vector(10, 1, 2)):
+            with self.subTest(point=point):
+                self.assertEqual(plane.shift_origin(point).origin, Vector(10, 1, 2))
+        for point in ((1, 2, 0), Vector(1, 2)):
+            with self.subTest(point=point), self.assertRaises(ValueError):
+                plane.shift_origin(point)
+
     def test_shift_origin_error(self):
         with self.assertRaises(ValueError):
             Plane.XY.shift_origin(Vertex(1, 1, 1))
@@ -564,6 +621,33 @@ class TestPlane(unittest.TestCase):
             rotated_plane.z_dir, (0, -math.sqrt(2) / 2, math.sqrt(2) / 2), 5
         )
         self.assertAlmostEqual(rotated_plane.origin, (0, 0, 2), 5)
+
+    def test_rotated_about_the_planes_own_axes(self):
+        # Issue #1166: the angles are about the plane's x, y and z directions
+        # A turn about the normal keeps the plane where it is
+        turned = Plane.XZ.rotated((0, 0, 90))
+        self.assertAlmostEqual(turned.z_dir, Plane.XZ.z_dir, 5)
+        self.assertAlmostEqual(turned.x_dir, (0, 0, 1), 5)
+        self.assertAlmostEqual(turned.y_dir, (-1, 0, 0), 5)
+        # A turn about the plane's x tips the normal towards the plane's y
+        tipped = Plane.YZ.rotated((90, 0, 0))
+        self.assertAlmostEqual(tipped.x_dir, Plane.YZ.x_dir, 5)
+        self.assertAlmostEqual(tipped.z_dir, (0, 0, -1), 5)
+        # The origin stays put, wherever the plane is
+        elsewhere = Plane.XZ.offset(5).rotated((0, 0, 90))
+        self.assertAlmostEqual(elsewhere.origin, Plane.XZ.offset(5).origin, 5)
+        self.assertAlmostEqual(elsewhere.x_dir, (0, 0, 1), 5)
+        # The ordering gives the composition order; ZYX reads the angles as (z, y, x)
+        self.assertEqual(
+            Plane.XZ.rotated((0, 0, 90), Intrinsic.ZYX), Plane.XZ.rotated((90, 0, 0))
+        )
+        # The same rotation applied as a Rotation in the plane's frame
+        for ordering in (Intrinsic.XYZ, Extrinsic.XYZ, Intrinsic.ZYX):
+            with self.subTest(ordering=ordering):
+                self.assertEqual(
+                    Plane.YZ.rotated((30, 20, 10), ordering),
+                    Plane(Plane.YZ.location * Rotation(30, 20, 10, ordering)),
+                )
 
     def test_invalid_plane(self):
         # Test plane creation error handling

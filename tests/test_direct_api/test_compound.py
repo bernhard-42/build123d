@@ -33,7 +33,7 @@ from pathlib import Path
 from build123d.build_common import GridLocations, PolarLocations
 from build123d.build_enums import Align, CenterOf, Mode
 from build123d.build_part import BuildPart
-from build123d.geometry import Location, Plane
+from build123d.geometry import Location, Plane, Pos
 from build123d.objects_part import BasePartObject, Box
 from build123d.operations_generic import insert
 from build123d.objects_sketch import Circle
@@ -49,6 +49,7 @@ from build123d.topology import (
     ShapeList,
     Solid,
     Sketch,
+    Wire,
 )
 
 
@@ -249,6 +250,23 @@ class TestCompoundAccessors(unittest.TestCase):
         self.assertEqual(len(wrapped.compounds()), 1)
         self.assertIsInstance(wrapped.compound(), Compound)
 
+    def test_nesting_depth_does_not_matter(self):
+        """compounds, get_type, volume and mass reach a solid however many
+        compounds are wrapped round it"""
+        nested = Compound([Solid.make_box(1, 2, 3)])
+        for depth in range(1, 5):
+            with self.subTest(depth=depth):
+                self.assertEqual(len(nested.compounds()), depth)
+                self.assertIs(nested.compounds()[-1], nested)
+                self.assertEqual(len(nested.get_type(Solid)), 1)
+                self.assertAlmostEqual(nested.volume, 6, 5)
+            nested = Compound([nested])
+
+    def test_an_assembly_of_assemblies_has_the_volume_of_its_parts(self):
+        sub_assembly = Compound(children=[Box(1, 1, 1)])
+        assembly = Compound(children=[sub_assembly, Pos(3, 0, 0) * Box(1, 1, 1)])
+        self.assertAlmostEqual(assembly.volume, 2, 5)
+
     def test_no_compounds_when_not_wrapping_one(self):
         """A Part can wrap a bare Solid rather than a TopoDS_Compound."""
         part = Part(Solid.make_box(1, 1, 1).wrapped)
@@ -310,6 +328,63 @@ class TestDoChildrenIntersect(unittest.TestCase):
         self.assertTrue(intersects)
         self.assertIn(assembly, pair)
 
+    def test_nested_sub_assemblies_that_stay_apart(self):
+        """A sub-assembly contains its own parts, which is not a collision."""
+        assembly = Compound(
+            label="asm",
+            children=[
+                Compound(label="a", children=[Solid.make_box(1, 1, 1)]),
+                Compound(
+                    label="b", children=[Solid.make_box(1, 1, 1, Plane((5, 0, 0)))]
+                ),
+            ],
+        )
+        self.assertFalse(assembly.do_children_intersect()[0])
+
+    def test_nested_parts_that_overlap_after_placement(self):
+        """Parts are compared where their sub-assemblies place them."""
+        part_a = Solid.make_box(1, 1, 1)
+        part_b = Solid.make_box(1, 1, 1, Plane((5, 0, 0)))
+        sub_assembly = Compound(label="b", children=[part_b])
+        sub_assembly.location = Location((-4.5, 0, 0))
+        assembly = Compound(
+            label="asm",
+            children=[Compound(label="a", children=[part_a]), sub_assembly],
+        )
+
+        intersects, pair, volume = assembly.do_children_intersect()
+        self.assertTrue(intersects)
+        self.assertEqual(set(pair), {part_a, part_b})
+        self.assertAlmostEqual(volume, 0.5, 5)
+
+    def test_nested_parts_apart_after_placement(self):
+        """Parts that only overlap in their local frames do not collide."""
+        sub_assembly = Compound(
+            label="b", children=[Solid.make_box(1, 1, 1, Plane((0.5, 0, 0)))]
+        )
+        sub_assembly.location = Location((5, 0, 0))
+        assembly = Compound(
+            label="asm",
+            children=[
+                Compound(label="a", children=[Solid.make_box(1, 1, 1)]),
+                sub_assembly,
+            ],
+        )
+        self.assertFalse(assembly.do_children_intersect()[0])
+
+    def test_child_parts_of_a_part(self):
+        """The child parts of a Solid are compared along with it."""
+        solid = Solid.make_box(1, 1, 1)
+        attached = Solid.make_box(1, 1, 1, Plane((5, 0, 0)))
+        attached.parent = solid
+        neighbour = Solid.make_box(1, 1, 1, Plane((5.5, 0, 0)))
+        assembly = Compound(label="asm", children=[solid, neighbour])
+
+        intersects, pair, volume = assembly.do_children_intersect()
+        self.assertTrue(intersects)
+        self.assertEqual(set(pair), {attached, neighbour})
+        self.assertAlmostEqual(volume, 0.5, 5)
+
 
 class TestCurveOperators(unittest.TestCase):
     """@ and % were covered; ^ was not."""
@@ -328,6 +403,19 @@ class TestCurveOperators(unittest.TestCase):
         self.assertAlmostEqual((self.curve ^ 0.5).position, self.curve @ 0.5, 5)
         self.assertAlmostEqual((self.curve ^ 0.5).z_axis.direction, self.curve % 0.5, 5)
 
+    def test_wire_agrees_with_wires(self):
+        # The edges of a Curve aren't stored in a Wire, see issue #1232
+        wire = self.curve.wire()
+        self.assertIsInstance(wire, Wire)
+        self.assertAlmostEqual(wire.length, 10, 5)
+        self.assertEqual(len(self.curve.wires()), 1)
+
+    def test_wire_disconnected(self):
+        curve = Curve(self.curve.edges() + [Edge.make_line((0, 10), (5, 10))])
+        self.assertEqual(len(curve.wires()), 2)
+        with self.assertRaises(ValueError):
+            curve.wire()
+
 
 class TestCompoundTreeValidation(unittest.TestCase):
     def test_parent_must_be_a_compound(self):
@@ -337,6 +425,45 @@ class TestCompoundTreeValidation(unittest.TestCase):
     def test_children_must_be_shapes(self):
         with self.assertRaisesRegex(ValueError, "must be of type Shape"):
             Compound()._pre_attach_children([1, 2])
+
+
+class TestCompoundTreeLocation(unittest.TestCase):
+    """Changing the children of an assembly leaves the assembly where it is."""
+
+    def moved_assembly(self):
+        """An assembly at x=10 turned by 90°, with a marker child at x=4 in it"""
+        marker = Pos(4, 0, 0) * Box(1, 1, 1)
+        assembly = Compound(children=[Box(1, 1, 1), marker])
+        assembly.location = Location((10, 0, 0), (0, 0, 90))
+        return assembly, marker
+
+    def assert_in_place(self, assembly, marker):
+        self.assertEqual(assembly.location, Location((10, 0, 0), (0, 0, 90)))
+        self.assertAlmostEqual(marker.global_location.position, (10, 4, 0), 5)
+        self.assertAlmostEqual(assembly.bounding_box().max.Y, 4.5, 5)
+
+    def test_attaching_a_child(self):
+        assembly, marker = self.moved_assembly()
+        Box(1, 1, 1).parent = assembly
+        self.assert_in_place(assembly, marker)
+        self.assertEqual(len(assembly.children), 3)
+
+    def test_detaching_a_child(self):
+        assembly, marker = self.moved_assembly()
+        assembly.children[0].parent = None
+        self.assert_in_place(assembly, marker)
+
+    def test_replacing_the_children(self):
+        assembly, marker = self.moved_assembly()
+        assembly.children = [marker]
+        self.assert_in_place(assembly, marker)
+
+    def test_moving_a_child_to_another_assembly(self):
+        source, source_marker = self.moved_assembly()
+        target, target_marker = self.moved_assembly()
+        source.children[0].parent = target
+        self.assert_in_place(source, source_marker)
+        self.assert_in_place(target, target_marker)
 
 
 if __name__ == "__main__":

@@ -39,9 +39,15 @@ dir_path = os.path.dirname(os.path.realpath(__file__))
 with open(os.path.join(dir_path, "template_render.js"), encoding="utf-8") as f:
     TEMPLATE_JS = f.read()
 
+# The notice is given once per session: a notebook displays many shapes
+_deprecation_shown = False  # pylint: disable=invalid-name
+
 
 def shape_to_html(shape: Any) -> HTML:
     """shape_to_html
+
+    .. deprecated::
+        The VTK based Jupyter display will be removed in build123d v1.0.0.
 
     Args:
         shape (Shape): object to display
@@ -52,6 +58,15 @@ def shape_to_html(shape: Any) -> HTML:
     Returns:
         HTML: html code
     """
+    global _deprecation_shown  # pylint: disable=global-statement
+    if not _deprecation_shown:
+        _deprecation_shown = True
+        warnings.warn(
+            "The VTK based Jupyter display is deprecated and will be removed in "
+            "build123d v1.0.0",
+            FutureWarning,
+            stacklevel=2,
+        )
     if not has_vtk:
         warnings.warn("VTK is not installed", stacklevel=2)
         return HTML("")

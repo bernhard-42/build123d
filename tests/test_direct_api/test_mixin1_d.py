@@ -35,9 +35,9 @@ from build123d.build_enums import (
     CenterOf,
     FrameMethod,
     GeomType,
+    Keep,
     PositionMode,
     Side,
-    SortBy,
 )
 from build123d.geometry import Axis, Location, Plane, Rot, Vector, TOLERANCE
 from build123d.objects_curve import CenterArc, Line, Polyline
@@ -308,6 +308,93 @@ class TestMixin1D(unittest.TestCase):
         self.assertAlmostEqual(locs[3].position, (0, -1, 0), 5)
         self.assertAlmostEqual(locs[3].orientation, (0, 90, 90), 5)
 
+    def test_locations_deflection_edge(self):
+        """Deflection locations on a circle sit on it, framed by its tangent and normal"""
+        radius = 10
+        circle = Edge.make_circle(radius)
+        locs = circle.locations(deflection=0.1)
+        pts = circle.positions(deflection=0.1)
+        self.assertEqual(len(locs), len(pts))
+        for loc, pnt in zip(locs, pts):
+            self.assertAlmostEqual(loc.position, pnt, 5)
+            # z along the tangent, so perpendicular to the radius; x along the
+            # normal, into the centre
+            self.assertAlmostEqual(loc.z_axis.direction.dot(loc.position), 0, 5)
+            self.assertAlmostEqual(loc.x_axis.direction, -loc.position.normalized(), 5)
+
+    def test_locations_deflection_wire(self):
+        """A wire of many edges is located in one pass over its composite curve"""
+        radius, edge_count = 10, 64
+        wire = Wire(
+            [
+                CenterArc((0, 0), radius, 360 * i / edge_count, 360 / edge_count)
+                for i in range(edge_count)
+            ]
+        )
+        locs = wire.locations(deflection=0.1)
+        self.assertEqual(len(locs), len(wire.positions(deflection=0.1)))
+        self.assertGreater(len(locs), edge_count)
+        for loc in locs:
+            self.assertAlmostEqual(loc.position.length, radius, 5)
+            self.assertAlmostEqual(loc.z_axis.direction.dot(loc.position), 0, 5)
+            self.assertAlmostEqual(loc.x_axis.direction, -loc.position.normalized(), 5)
+
+    def test_locations_deflection_corrected_frenet(self):
+        """The corrected frame keeps a constant x direction along a planar polyline"""
+        path = Polyline((0, 0), (10, 0), (10, 10), (0, 10))
+        locs = path.locations(deflection=0.1, frame_method=FrameMethod.CORRECTED)
+        self.assertGreaterEqual(len(locs), 4)
+        for loc in locs:
+            self.assertAlmostEqual(loc.x_axis.direction, locs[0].x_axis.direction, 5)
+            self.assertAlmostEqual(loc.z_axis.direction.length, 1, 5)
+
+    def test_locations_deflection_x_dir(self):
+        line = Edge.make_line((0, 0, 0), (10, 0, 0))
+        locs = line.locations(deflection=0.1, x_dir=(0, 1, 0))
+        self.assertEqual(len(locs), 2)
+        self.assertAlmostEqual(locs[0].position, (0, 0, 0), 5)
+        self.assertAlmostEqual(locs[1].position, (10, 0, 0), 5)
+        for loc in locs:
+            self.assertAlmostEqual(loc.x_axis.direction, (0, 1, 0), 5)
+            self.assertAlmostEqual(loc.z_axis.direction, (1, 0, 0), 5)
+        with self.assertRaises(ValueError):
+            line.locations(deflection=0.1, x_dir=(1, 0, 0))
+
+    def test_locations_deflection_reversed(self):
+        """A reversed edge is framed as location_at frames it"""
+        line = Edge.make_line((0, 0, 0), (4, 0, 0)).reversed()
+        first, last = line.locations(deflection=0.1)
+        self.assertAlmostEqual(first.position, line.location_at(1).position, 5)
+        self.assertAlmostEqual(
+            first.z_axis.direction, line.location_at(1).z_axis.direction, 5
+        )
+        self.assertAlmostEqual(last.position, line.location_at(0).position, 5)
+        self.assertAlmostEqual(
+            last.z_axis.direction, line.location_at(0).z_axis.direction, 5
+        )
+
+    def test_locations_missing_arguments(self):
+        with self.assertRaises(ValueError):
+            Edge.make_line((0, 0, 0), (1, 0, 0)).locations()
+
+    def test_location_at_corrected_frenet_position(self):
+        """The CORRECTED frame is placed where position_at puts it, in both modes"""
+        path = Polyline((0, 0), (10, 0), (10, 10), (0, 10))
+        for position in (0.0, 0.25, 0.6, 1.0):
+            for mode in (PositionMode.PARAMETER, PositionMode.LENGTH):
+                value = (
+                    position
+                    if mode == PositionMode.PARAMETER
+                    else (position * path.length)
+                )
+                with self.subTest(position=position, mode=mode):
+                    location = path.location_at(
+                        value, mode, frame_method=FrameMethod.CORRECTED
+                    )
+                    self.assertAlmostEqual(
+                        location.position, path.position_at(value, mode), 5
+                    )
+
     def test_location_at_corrected_frenet(self):
         # A polyline with sharp corners — problematic for classic Frenet
         path = Polyline((0, 0), (10, 0), (10, 10), (0, 10))
@@ -339,24 +426,38 @@ class TestMixin1D(unittest.TestCase):
             angles.append(angle)
         self.assertTrue(all(abs(angle) < 90 for angle in angles))
 
-    def test_project(self):
+    def test_project_to_shape_onto_a_face(self):
         target = Face.make_rect(10, 10, Plane.XY.rotated((0, 45, 0)))
         circle = Edge.make_circle(1).locate(Location((0, 0, 10)))
-        ellipse: Wire = circle.project(target, (0, 0, -1))
+        ellipse: Wire = circle.project_to_shape(target, (0, 0, -1))[0]
         bbox = ellipse.bounding_box()
         self.assertAlmostEqual(bbox.min, (-1, -1, -1), 5)
         self.assertAlmostEqual(bbox.max, (1, 1, 1), 5)
         circle.wrapped = None
         with self.assertRaises(ValueError):
-            circle.project(target, (0, 0, -1))
+            circle.project_to_shape(target, (0, 0, -1))
 
-    def test_project2(self):
+    def test_project_to_shape_front_and_back(self):
         target = Cylinder(1, 10).faces().filter_by(GeomType.PLANE, reverse=True)[0]
         square = Wire.make_rect(1, 1, Plane.YZ).locate(Location((10, 0, 0)))
-        projections: list[Wire] = square.project(
-            target, direction=(-1, 0, 0), closest=False
-        )
+        projections = square.project_to_shape(target, direction=(-1, 0, 0))
         self.assertEqual(len(projections), 2)
+        self.assertGreater(projections[0].center().X, projections[1].center().X)
+
+    def test_project_is_deprecated(self):
+        target = Face.make_rect(10, 10, Plane.XY.rotated((0, 45, 0)))
+        circle = Edge.make_circle(1).locate(Location((0, 0, 10)))
+        with self.assertWarns(DeprecationWarning):
+            ellipse = circle.project(target, (0, 0, -1))
+        self.assertAlmostEqual(ellipse.bounding_box().max, (1, 1, 1), 5)
+        square = Wire.make_rect(1, 1, Plane.YZ).locate(Location((10, 0, 0)))
+        side = Cylinder(1, 10).faces().filter_by(GeomType.PLANE, reverse=True)[0]
+        with self.assertWarns(DeprecationWarning):
+            both = square.project(side, direction=(-1, 0, 0), closest=False)
+        self.assertEqual(len(both), 2)
+        with self.assertWarns(DeprecationWarning):
+            missed = circle.moved(Location((50, 0, 0))).project(target, (0, 0, -1))
+        self.assertEqual(len(missed), 0)
 
     def test_is_forward(self):
         plate = Box(10, 10, 1) - Cylinder(1, 1)
@@ -380,7 +481,7 @@ class TestMixin1D(unittest.TestCase):
         self.assertAlmostEqual(
             offset_wire_right.edges()
             .filter_by(GeomType.CIRCLE)
-            .sort_by(SortBy.RADIUS)[-1]
+            .sort_by(Edge.radius)[-1]
             .radius,
             0.5,
             4,
@@ -401,6 +502,78 @@ class TestMixin1D(unittest.TestCase):
         # self.assertTrue(offset_edge.geom_type == GeomType.LINE)
         # self.assertAlmostEqual(offset_edge.position_at(0).X, 3)
 
+    def test_offset_2d_sides_on_any_plane(self):
+        # Left and right are those of the plane the wire was made on: the
+        # inside of a left turn is on the left
+        corner = Polyline((0, 0), (10, 0), (10, 8))
+        tilted = Plane.XY.rotated((30, 20, 0)).offset(5)
+        for plane in (Plane.XY, Plane.XZ, Plane.YZ, tilted):
+            with self.subTest(plane=plane):
+                placed = plane * corner
+                left = placed.offset_2d(1, side=Side.LEFT, closed=False)
+                right = placed.offset_2d(1, side=Side.RIGHT, closed=False)
+                self.assertAlmostEqual(left.length, 16, 5)
+                self.assertAlmostEqual(right.length, 16 + 2 + math.pi / 2, 5)
+                for offset_wire in (left, right):
+                    for vertex in offset_wire.vertices():
+                        self.assertAlmostEqual(
+                            plane.to_local_coords(Vector(vertex)).Z, 0, 5
+                        )
+
+    def test_offset_2d_closed_wire_sides(self):
+        # Issue #739: a closed wire has an inside and an outside, which are its
+        # left and right according to the way round it runs
+        counter_clockwise = Polyline((0, 0), (10, 0), (10, 8), (0, 8), (0, 0))
+        clockwise = Polyline((0, 0), (0, 8), (10, 8), (10, 0), (0, 0))
+        inside, outside = 2 * (9.5 + 7.5), 2 * (10 + 8) + 0.5 * math.pi
+        for plane in (Plane.XY, Plane.XZ):
+            for wire, left, right in (
+                (counter_clockwise, inside, outside),
+                (clockwise, outside, inside),
+            ):
+                with self.subTest(plane=plane, left=left):
+                    placed = plane * wire
+                    self.assertAlmostEqual(
+                        placed.offset_2d(0.25, side=Side.LEFT).length, left, 5
+                    )
+                    self.assertAlmostEqual(
+                        placed.offset_2d(0.25, side=Side.RIGHT).length, right, 5
+                    )
+
+    def test_offset_2d_collapsed_side(self):
+        # Issue #1091: beyond its radius an arc has no offset on the inside
+        arc = CenterArc((0, 0), 5, 0, 90)
+        outside = arc.offset_2d(8, side=Side.RIGHT, closed=False)
+        self.assertAlmostEqual(outside.length, 13 * math.pi / 2, 5)
+        with self.assertRaisesRegex(ValueError, "LEFT side"):
+            arc.offset_2d(8, side=Side.LEFT, closed=False)
+
+    def test_offset_2d_straight_line(self):
+        # Issue #604: a straight line is offset in the plane it was made on
+        on_xz = Plane.XZ * Line((0, 0), (10, 10))
+        around = on_xz.offset_2d(1)
+        self.assertAlmostEqual(around.length, 2 * 200**0.5 + 2 * math.pi, 5)
+        self.assertAlmostEqual(around.bounding_box().size.Y, 0, 5)
+
+        left = (Plane.XZ * Line((0, 0), (10, 0))).offset_2d(
+            1, side=Side.LEFT, closed=False
+        )
+        self.assertAlmostEqual(left @ 0.5, (5, 0, 1), 5)
+
+        # a line with nothing to say which plane it is in takes one
+        in_space = Edge.make_line((0, 0, 0), (10, 0, 10))
+        given = in_space.offset_2d(1, plane=Plane.XZ)
+        self.assertAlmostEqual(given.bounding_box().size.Y, 0, 5)
+        # without one the kernel picks the plane, as it always has
+        either_side = [
+            in_space.offset_2d(1, side=side, closed=False)
+            for side in (Side.LEFT, Side.RIGHT)
+        ]
+        for side_line in either_side:
+            self.assertAlmostEqual(side_line.length, in_space.length, 5)
+        apart = (either_side[0] @ 0.5 - either_side[1] @ 0.5).length
+        self.assertAlmostEqual(apart, 2, 5)
+
     def test_offset_2d_builder_failure(self):
         """Verify that OCCT offset failures are reported before reading Shape()."""
         with patch("build123d.topology.one_d.BRepOffsetAPI_MakeOffset") as builder:
@@ -412,6 +585,11 @@ class TestMixin1D(unittest.TestCase):
                 Wire.make_rect(1, 1).offset_2d(0.1)
 
             offset_builder.Shape.assert_not_called()
+
+    def test_common_plane_tiny_edge(self):
+        # #1639: sampled points of a near-zero-length edge collapse to one
+        tiny = Edge.make_circle(1e-7, start_angle=0, end_angle=90)
+        self.assertIsNone(tiny.common_plane())
 
     def test_common_plane(self):
         # Straight and circular lines
@@ -547,17 +725,20 @@ class TestMixin1D(unittest.TestCase):
             Edge.make_line((0, 0), (1, 0)).derivative_at((0, 0), 2), (0, 0, 0), 5
         )
 
-    def test_project_to_viewport(self):
+    def test_view(self):
         line = Edge.make_line((0, 0), (1, 0))
         line.wrapped = None
         with self.assertRaises(ValueError):
-            line.project_to_viewport((0, 0, 0))
+            line.drawing_view((0, 0, 0))
 
     def test_split(self):
-        line = Edge.make_line((0, 0), (1, 0))
-        line.wrapped = None
-        with self.assertRaises(ValueError):
-            line.split(Plane.XZ.offset(0.5))
+        # nothing to split leaves nothing on either side
+        self.assertTrue(Edge().split(Plane.XZ.offset(0.5)).is_empty)
+        top, bottom = Edge().split(Plane.XZ.offset(0.5), keep=Keep.BOTH)
+        self.assertTrue(top.is_empty and bottom.is_empty)
+        self.assertEqual(Edge().split(Plane.XZ.offset(0.5), keep=Keep.ALL), [])
+        with self.assertRaisesRegex(ValueError, "empty tool"):
+            Edge.make_line((0, 0), (1, 0)).split(Face())
 
     def test_extrude(self):
         pnt = Vertex(1, 0, 0)

@@ -32,7 +32,9 @@ import sys
 from enum import Enum, IntEnum, auto, unique
 from typing import TypeAlias
 
-from OCP.GccEnt import (
+from typing_extensions import deprecated
+
+from nanocct.GccEnt import (
     GccEnt_enclosed,
     GccEnt_enclosing,
     GccEnt_outside,
@@ -85,6 +87,31 @@ class AngularDirection(Enum):
 
     CLOCKWISE = auto()
     COUNTER_CLOCKWISE = auto()
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
+class BendPosition(Enum):
+    """Where a bend sits relative to its bend line
+
+    A bend line marks a position on the sheet; this names the feature of the
+    formed bend that lands on it. Everything else follows: the bend reaches
+    from there into the moving side, taking a strip of material with it as it
+    rolls up.
+
+    Measured back from the line toward the fixed side, the bend's near tangent
+    sits at nothing for BEND_OUTSIDE, at ``radius * tan(angle / 2)`` for
+    MATERIAL_INSIDE, at ``(radius + thickness) * tan(angle / 2)`` for
+    MATERIAL_OUTSIDE, and at half the bend's own width for CENTER. The two
+    mould lines are where the extended faces of the formed part meet, so they
+    are undefined at 180 degrees, where those faces never do.
+    """
+
+    CENTER = auto()  # the bend straddles the line
+    MATERIAL_INSIDE = auto()  # the inside mould line falls on the line
+    MATERIAL_OUTSIDE = auto()  # the outside mould line falls on the line
+    BEND_OUTSIDE = auto()  # the whole bend lies past the line
 
     def __repr__(self):
         return f"<{self.__class__.__name__}.{self.name}>"
@@ -173,6 +200,7 @@ class FrameMethod(Enum):
 
     FRENET = auto()
     CORRECTED = auto()
+    CONTINUOUS = auto()
 
     def __repr__(self):
         return f"<{self.__class__.__name__}.{self.name}>"
@@ -208,6 +236,52 @@ class HeadType(Enum):
     STRAIGHT = auto()
     CURVED = auto()
     FILLETED = auto()
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
+class Hit(Enum):
+    """Which of the surfaces a projection passes through to keep
+
+    A projection onto a shape meets every surface in its path: a face cast
+    onto a plate lands on the near face and on the far face. ``ALL`` keeps
+    them all, nearest first; ``NEAREST`` and ``FARTHEST`` one end of that
+    list; ``VISIBLE`` what a viewer on the source's side sees, the surfaces
+    facing the viewer with the parts hidden behind nearer surfaces removed.
+    Where none of these fits, the projection operations also accept a
+    callable in place of a ``Hit``, given the surfaces met nearest first and
+    returning those to keep.
+    """
+
+    ALL = auto()
+    NEAREST = auto()
+    FARTHEST = auto()
+    VISIBLE = auto()
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
+class HemType(Enum):
+    """Sheet metal hem styles"""
+
+    FLAT = auto()  # 180° fold flat onto the sheet
+    OPEN = auto()  # 180° fold with a gap (opening)
+    TEARDROP = auto()  # teardrop profile fold
+    ROLLED = auto()  # open rolled curl, no flat leg
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
+class SheetSurface(Enum):
+    """Reference surface represented by a sheet-metal shell"""
+
+    INSIDE = auto()
+    OUTSIDE = auto()
+    MID = auto()
+    NEUTRAL = auto()
 
     def __repr__(self):
         return f"<{self.__class__.__name__}.{self.name}>"
@@ -295,8 +369,38 @@ class Sagitta(Enum):
         return f"<{self.__class__.__name__}.{self.name}>"
 
 
+class LengthFrom(Enum):
+    """Where a length is measured from
+
+    A drawing gives a flange's length one of three ways, and this names which.
+    TANGENT measures from the bend's tangent line, so the length is the flat
+    wall alone. The two virtual sharps are the corners the formed part would
+    have if it were folded sharp - where the extended inner faces meet for
+    INNER_SHARP and the extended outer faces for OUTER_SHARP - so a length
+    measured from one is the overall size the drawing dimensions. The sharps
+    sit ``radius * tan(angle / 2)`` and ``(radius + thickness) * tan(angle / 2)``
+    past the tangent line, and are undefined at 180 degrees, where the faces
+    never meet.
+    """
+
+    TANGENT = auto()  # from the bend tangent line: the flat wall
+    INNER_SHARP = auto()  # from the inner virtual sharp
+    OUTER_SHARP = auto()  # from the outer virtual sharp
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
 class LengthMode(Enum):
-    """Method of specifying length along PolarLine"""
+    """Which side of a right triangle a length is
+
+    A line at an angle makes a right triangle with the axis it is measured
+    against: the line is the DIAGONAL, its height the VERTICAL side and its
+    run the HORIZONTAL. A drawing dimensions whichever it likes, and this
+    names which the length is; the trigonometry is left to the operation.
+    ``PolarLine`` measures against the sketch's x axis and ``flange`` against
+    the face the wall comes from.
+    """
 
     DIAGONAL = auto()
     HORIZONTAL = auto()
@@ -391,6 +495,31 @@ class PrecisionMode(Enum):
         return f"<{self.__class__.__name__}.{self.name}>"
 
 
+class ReliefType(Enum):
+    """Sheet metal relief shapes
+
+    Each value names a shape, not a placement: an operation decides where the
+    shape sits and which way it points, so the same value covers a corner and
+    a bend end. SQUARE means square-cornered rather than equal-sided, since
+    only some operations have a symmetry that makes the sides equal.
+
+    ROUND, SQUARE and OBROUND are cut in the flat pattern, so they keep their
+    shape on the developed blank. CONSTANT_WIDTH is defined by the formed part
+    instead - it continues the gap the flanges already leave - so its width is
+    measured from the sheet rather than supplied. That makes it meaningful only
+    where two flanges meet, so ``corner_relief`` accepts it and other relief
+    operations do not.
+    """
+
+    ROUND = auto()  # circle
+    SQUARE = auto()  # square-cornered, aligned to the fold lines
+    OBROUND = auto()  # slot with rounded ends
+    CONSTANT_WIDTH = auto()  # continues the flange gap through a corner
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
 class Select(Enum):
     """How much of a shape a selector returns.
 
@@ -422,14 +551,43 @@ class Side(Enum):
         return f"<{self.__class__.__name__}.{self.name}>"
 
 
+@deprecated(
+    "SortBy is deprecated; pass the shape property - Edge.length, Face.area, "
+    "Solid.volume - or use sort_by_distance instead."
+)
 class SortBy(Enum):
-    """Sorting criteria"""
+    """Sorting criteria
+
+    .. deprecated::
+        Pass the property itself to :meth:`~topology.ShapeList.sort_by` and
+        :meth:`~topology.ShapeList.group_by`: ``Edge.length``, ``Edge.radius``,
+        ``Face.area`` or ``Solid.volume``. In place of ``DISTANCE`` use
+        :meth:`~topology.ShapeList.sort_by_distance`, or the key
+        ``Vertex(0, 0, 0).distance_to`` with ``group_by``.
+    """
 
     LENGTH = auto()
     RADIUS = auto()
     AREA = auto()
     VOLUME = auto()
     DISTANCE = auto()
+
+    def __repr__(self):
+        return f"<{self.__class__.__name__}.{self.name}>"
+
+
+class SweepFrame(Enum):
+    """How a sweep carries its section along the path
+
+    CORRECTED keeps the section square to the path with the least
+    twist. FRENET takes the section's orientation from the curvature of the
+    path, which holds it steady round a helix. FIXED carries the section
+    without turning it, so every section is parallel to the first.
+    """
+
+    CORRECTED = auto()
+    FIXED = auto()
+    FRENET = auto()
 
     def __repr__(self):
         return f"<{self.__class__.__name__}.{self.name}>"
@@ -484,6 +642,7 @@ class Until(Enum):
     LAST = auto()
     PREVIOUS = auto()
     FIRST = auto()
+    THROUGH_ALL = auto()
 
     def __repr__(self):
         return f"<{self.__class__.__name__}.{self.name}>"

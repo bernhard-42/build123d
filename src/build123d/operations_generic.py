@@ -29,12 +29,11 @@ license:
 
 import copy as copy_module
 import logging
+from contextlib import nullcontext
 from collections.abc import Iterable
 from math import radians, tan
-from typing import TypeAlias, cast
+from typing import Any, TypeAlias, cast
 
-from OCP.Standard import Standard_ConstructionError, Standard_Failure
-from OCP.StdFail import StdFail_NotDone
 from typing_extensions import deprecated
 
 from build123d.build_common import (
@@ -44,21 +43,32 @@ from build123d.build_common import (
     validate_inputs,
 )
 from build123d.build_enums import (
-    ContinuityLevel,
     GeomType,
     Keep,
     Kind,
     Mode,
     Side,
+    SweepFrame,
     Transition,
 )
 from build123d.build_line import BuildLine
 from build123d.build_part import BuildPart
+from build123d.build_sheet import BuildSheet
 from build123d.build_sketch import BuildSketch
-from build123d.geometry import Axis, Plane, Rotation, RotationLike, Vector, VectorLike
+from build123d.geometry import (
+    TOLERANCE,
+    Axis,
+    Plane,
+    Rotation,
+    RotationLike,
+    Vector,
+    VectorLike,
+)
 from build123d.objects_curve import BaseLineObject
 from build123d.objects_part import BasePartObject
 from build123d.objects_sketch import BaseSketchObject
+from build123d.topology.silhouette import curve_shadow, face_shadow
+from build123d.topology.two_d import _frame_for_is_frenet
 from build123d.topology import (
     Compound,
     ShapeHistory,
@@ -71,17 +81,17 @@ from build123d.topology import (
     ShapeList,
     Shell,
     Sketch,
+    SkipClean,
     Solid,
     Vertex,
     Wire,
     isclose_b,
-    topo_explore_connected_faces,
 )
 
 logging.getLogger("build123d").addHandler(logging.NullHandler())
 logger = logging.getLogger("build123d")
 
-AddType: TypeAlias = Edge | Wire | Face | Solid | Compound | Builder
+AddType: TypeAlias = Edge | Wire | Face | Shell | Solid | Compound | Builder
 """Type of objects which can be added to a builder"""
 
 
@@ -91,7 +101,7 @@ def insert(
     clean: bool = True,
     mode: Mode = Mode.ADD,
 ) -> Compound:
-    """Generic Object: Insert Object into Part, Sketch, or Line
+    """Generic Object: Insert Object into Part, Sketch, Line, or Sheet
 
     Insert an object into a builder.
 
@@ -102,31 +112,60 @@ def insert(
         Edges and Wires are added to pending_edges. Compounds of Face are added to sketch.
     BuildLine:
         Edges and Wires are added to line.
+    BuildSheet:
+        Faces, Sketches, and Shells are sewn into the reference shell. With
+        Mode.SUBTRACT a Solid is a normal cut, cutting the shell wherever
+        it passes, across bends included.
+
+    A Builder is inserted as its output in the receiving builder's frame. Into
+    a BuildPart that is its placed output - the ``part`` or ``sketch`` it would
+    have published - so a builder created in a function and returned, which no
+    enclosing builder received, can be added here. Into a BuildSketch or
+    BuildLine, which draw in local coordinates and are placed on exit, it is
+    the local product (``sketch_local``, ``line_local``). The inserting
+    ``mode`` applies; the builder's own mode does not.
 
     Args:
-        objects (Edge |  Wire |  Face |  Solid |  Compound  or Iterable of):
-            objects to insert
-        rotation (float |  RotationLike, optional): rotation angle for sketch,
-            rotation about each axis for part. Defaults to None.
+        objects (Edge | Wire | Face | Shell | Solid | Compound | Builder or
+            Iterable of): objects to insert
+        rotation (float | RotationLike, optional): rotation angle for sketch,
+            rotation about each axis for part or sheet. Defaults to None.
         clean (bool, optional): Remove extraneous internal structure. Defaults to True.
-       mode (Mode, optional): combine mode. Defaults to Mode.ADD.
+        mode (Mode, optional): combine mode. Defaults to Mode.ADD.
     """
     context: Builder | None = Builder._get_context(None)
     if context is None:
         raise RuntimeError("Insert must have an active builder context")
 
+    object_list: list[AddType]
     if isinstance(objects, Iterable) and not isinstance(objects, Compound):
         object_list = list(objects)
     else:
         object_list = [objects]
-    object_iter = [
+
+    if isinstance(context, BuildSheet):
+        for source in (obj for obj in object_list if isinstance(obj, BuildSheet)):
+            if source.sheet_parameters != context.sheet_parameters:
+                raise ValueError(
+                    "Inserted BuildSheet must use the same sheet parameters"
+                )
+    # A Builder stands for its output expressed in the receiving builder's frame.
+    # A part is built in world coordinates, so it receives the placed output, as
+    # if the builder had been published to it. A sketch or line is drawn in its
+    # own local coordinates and placed on exit, so it receives the local product
+    # of a builder of the same kind, drawn in the same way.
+    placed_list = [
         (
-            obj.unwrap(fully=False)
-            if isinstance(obj, Compound)
-            else obj._obj if isinstance(obj, Builder) and obj._obj is not None else obj
+            (obj._output_obj() if isinstance(context, BuildPart) else obj._obj)
+            if isinstance(obj, Builder)
+            else obj
         )
         for obj in object_list
-        if not (isinstance(obj, Builder) and obj._obj is None)
+        if not (isinstance(obj, Builder) and not obj._obj)
+    ]
+    object_iter = [
+        obj.unwrap(fully=False) if isinstance(obj, Compound) else obj
+        for obj in placed_list
     ]
     validate_inputs(context, "insert", object_iter)
 
@@ -204,6 +243,38 @@ def insert(
             )
         context._add_to_context(*new_objects, mode=mode)
 
+    elif isinstance(context, BuildSheet):
+        for obj in object_iter:
+            # Box, Cylinder and friends are Parts, so a cutter is any object
+            # carrying solids rather than a bare Solid
+            if isinstance(obj, Solid) or (
+                isinstance(obj, Compound) and bool(obj.solids())
+            ):
+                if mode != Mode.SUBTRACT:
+                    raise ValueError(
+                        "BuildSheet insert accepts Solids only with Mode.SUBTRACT"
+                    )
+            elif not isinstance(obj, (Face, Shell, Sketch)):
+                raise ValueError(
+                    "BuildSheet insert accepts Face, Sketch, Shell, or a Solid cutter"
+                )
+
+        if rotation is None:
+            sheet_rotation = Rotation()
+        elif isinstance(rotation, Rotation):
+            sheet_rotation = rotation
+        elif isinstance(rotation, tuple):
+            sheet_rotation = Rotation(*rotation)
+        else:
+            raise ValueError("BuildSheet rotation must be a three-axis rotation")
+
+        new_objects = [
+            obj.moved(sheet_rotation).moved(location)
+            for obj in object_iter
+            for location in LocationList._get_context().local_locations
+        ]
+        context._add_to_context(*new_objects, clean=clean, mode=mode)
+
     else:
         raise RuntimeError(f"Builder {context.__class__.__name__} is unsupported")
 
@@ -242,13 +313,16 @@ def bounding_box(
     context: Builder | None = Builder._get_context("bounding_box")
 
     if objects is None:
-        if context is None or context is not None and context._obj is None:
+        if context is None or not context._obj:
             raise ValueError("objects must be provided")
         object_list = [context._obj]
     else:
         object_list = flatten_sequence(objects)
 
     validate_inputs(context, "bounding_box", object_list)
+
+    if object_list and all(not obj for obj in object_list):
+        return Shape.make_composite([], object_list[0]._dim)
 
     if all([obj._dim == 2 for obj in object_list]):
         new_faces = []
@@ -294,7 +368,7 @@ def chamfer(
     length2: float | None = None,
     angle: float | None = None,
     reference: Edge | Face | None = None,
-) -> Sketch | Part:
+) -> Sketch | Part | Shell:
     """Generic Operation: chamfer
 
     Applies to 2 and 3 dimensional objects.
@@ -331,7 +405,7 @@ def chamfer(
     length2 = length if length2 is None else length2
 
     if (objects is None and context is None) or (
-        objects is None and context is not None and context._obj is None
+        objects is None and context is not None and not context._obj
     ):
         raise ValueError("No objects provided")
 
@@ -341,12 +415,47 @@ def chamfer(
 
     if context is not None:
         target = context._obj
-    else:
+    elif object_list:
         target = object_list[0].topo_parent  # pylint: disable=no-member
-    if target is None:
+    else:
+        target = None
+    if not target:
         raise ValueError("Nothing to chamfer")
 
+    if isinstance(context, BuildSheet) or isinstance(target, Shell):
+        if not all(isinstance(obj, Vertex) for obj in object_list):
+            raise ValueError("BuildSheet chamfer takes only Vertices")
+        if reference is not None and not isinstance(reference, Edge):
+            raise ValueError("BuildSheet chamfer reference must be an Edge")
+
+        target_faces = list(target.faces())
+        for vertex in object_list:
+            supporting_faces = [
+                face for face in target_faces if vertex in face.vertices()
+            ]
+            if len(supporting_faces) != 1:
+                raise ValueError(
+                    "BuildSheet chamfer vertices must be on the free boundary "
+                    "of one face"
+                )
+            if supporting_faces[0].geom_type != GeomType.PLANE:
+                raise ValueError("BuildSheet can only chamfer planar faces")
+
+        new_faces = []
+        for face in target_faces:
+            vertices_in_face = [v for v in face.vertices() if v in object_list]
+            new_faces.append(
+                face.chamfer_2d(length, length2, vertices_in_face, reference)
+                if vertices_in_face
+                else face
+            )
+        if isinstance(context, BuildSheet):
+            context._add_to_context(*new_faces, mode=Mode.REPLACE)
+            return context.sheet_local
+        return Shell._make_sheet(new_faces)
+
     if target._dim == 3:
+        source = target
         # Convert BasePartObject into Part so casting into Part during construction works
         target = Part(target.wrapped) if isinstance(target, BasePartObject) else target
 
@@ -356,7 +465,9 @@ def chamfer(
 
         if context is not None:
             context._add_to_context(new_part, mode=Mode.REPLACE)
-        return Part(Compound([new_part]).wrapped)._made_by(ShapeHistory.of(new_part))
+        result = Part(Compound([new_part]).wrapped)._made_by(ShapeHistory.of(new_part))
+        source.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result
 
     if target._dim == 2:
         # Convert BaseSketchObject into Sketch so casting into Sketch during construction works
@@ -415,13 +526,19 @@ def chamfer(
 def fillet(
     objects: ChamferFilletType | Iterable[ChamferFilletType],
     radius: float,
-) -> Sketch | Part | Curve:
+) -> Sketch | Part | Curve | Shell:
     """Generic Operation: fillet
 
     Applies to 2 and 3 dimensional objects.
 
     Fillet the given sequence of edges or vertices. Note that vertices on
     either end of an open line will be automatically skipped.
+
+    Note:
+        3D fillets propagate along chains of tangent edges (e.g. around a rounded
+        slot, or the top of a box whose vertical edges were rounded earlier);
+        OpenCascade offers no way to disable this. Fillet the whole chain in one
+        call, with the radius that suits it.
 
     Args:
         objects (Edge | Vertex or Iterable of): edges or vertices to fillet
@@ -435,7 +552,7 @@ def fillet(
     """
     context: Builder | None = Builder._get_context("fillet")
     if (objects is None and context is None) or (
-        objects is None and context is not None and context._obj is None
+        objects is None and context is not None and not context._obj
     ):
         raise ValueError("No objects provided")
 
@@ -444,12 +561,43 @@ def fillet(
     validate_inputs(context, "fillet", object_list)
     if context is not None:
         target = context._obj
-    else:
+    elif object_list:
         target = object_list[0].topo_parent  # pylint: disable=no-member
-    if target is None:
+    else:
+        target = None
+    if not target:
         raise ValueError("Nothing to fillet")
 
+    if isinstance(context, BuildSheet) or isinstance(target, Shell):
+        if not all(isinstance(obj, Vertex) for obj in object_list):
+            raise ValueError("BuildSheet fillet takes only Vertices")
+
+        target_faces = list(target.faces())
+        for vertex in object_list:
+            supporting_faces = [
+                face for face in target_faces if vertex in face.vertices()
+            ]
+            if len(supporting_faces) != 1:
+                raise ValueError(
+                    "BuildSheet fillet vertices must be on the free boundary "
+                    "of one face"
+                )
+            if supporting_faces[0].geom_type != GeomType.PLANE:
+                raise ValueError("BuildSheet can only fillet planar faces")
+
+        new_faces = []
+        for face in target_faces:
+            vertices_in_face = [v for v in face.vertices() if v in object_list]
+            new_faces.append(
+                face.fillet_2d(radius, vertices_in_face) if vertices_in_face else face
+            )
+        if isinstance(context, BuildSheet):
+            context._add_to_context(*new_faces, mode=Mode.REPLACE)
+            return context.sheet_local
+        return Shell._make_sheet(new_faces)
+
     if target._dim == 3:
+        source = target
         # Convert BasePartObject in Part so casting into Part during construction works
         target = Part(target.wrapped) if isinstance(target, BasePartObject) else target
 
@@ -459,7 +607,9 @@ def fillet(
 
         if context is not None:
             context._add_to_context(new_part, mode=Mode.REPLACE)
-        return Part(Compound([new_part]).wrapped)._made_by(ShapeHistory.of(new_part))
+        result = Part(Compound([new_part]).wrapped)._made_by(ShapeHistory.of(new_part))
+        source.copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result
 
     if target._dim == 2:
         # Convert BaseSketchObject into Sketch so casting into Sketch during construction works
@@ -514,7 +664,7 @@ def fillet(
     raise ValueError("Invalid object dimension")
 
 
-MirrorType: TypeAlias = Edge | Wire | Face | Compound | Curve | Sketch | Part
+MirrorType: TypeAlias = Edge | Wire | Face | Shell | Compound | Curve | Sketch | Part
 """Type of objects which can be mirrored"""
 
 
@@ -522,7 +672,7 @@ def mirror(
     objects: MirrorType | Iterable[MirrorType] | None = None,
     about: Plane = Plane.XZ,
     mode: Mode = Mode.ADD,
-) -> Curve | Sketch | Part | Compound:
+) -> Curve | Sketch | Part | Shell | Compound:
     """Generic Operation: mirror
 
     Applies to 1, 2, and 3 dimensional objects.
@@ -544,7 +694,7 @@ def mirror(
         object_list = [objects]
 
     if objects is None:
-        if context is None or context is not None and context._obj is None:
+        if context is None or not context._obj:
             raise ValueError("objects must be provided")
         object_list = [context._obj]
     else:
@@ -552,18 +702,42 @@ def mirror(
 
     validate_inputs(context, "mirror", object_list)
 
+    if isinstance(context, BuildSheet):
+        if not all(isinstance(obj, (Face, Shell, Sketch)) for obj in object_list):
+            raise ValueError("BuildSheet mirror accepts only Face, Sketch, or Shell")
+        source_faces = [
+            face
+            for obj in object_list
+            for face in ([obj] if isinstance(obj, Face) else obj.faces())
+        ]
+        # Reflection changes handedness, so reverse the mirrored faces to keep
+        # the material-side normal convention unchanged.
+        mirrored_faces = [
+            -copy_module.deepcopy(face).mirror(about) for face in source_faces
+        ]
+        if mode == Mode.PRIVATE:
+            return Shell._make_sheet(mirrored_faces, merge_coplanar=True)
+        context._add_to_context(*mirrored_faces, mode=mode)
+        return context.sheet_local
+
     mirrored = [copy_module.deepcopy(o).mirror(about) for o in object_list]
 
     if context is not None:
         context._add_to_context(*mirrored, mode=mode)
 
-    mirrored_compound = Compound(mirrored)
+    # one object that is already a compound, a Box say, needs no second wrapper
+    mirrored_compound = cast(Compound, Compound(mirrored).unwrap(fully=False))
     if all([obj._dim == 3 for obj in object_list]):
-        return Part(mirrored_compound.wrapped)
-    if all([obj._dim == 2 for obj in object_list]):
-        return Sketch(mirrored_compound.wrapped)
-    if all([obj._dim == 1 for obj in object_list]):
-        return Curve(mirrored_compound.wrapped)
+        mirrored_compound = Part(mirrored_compound.wrapped)
+    elif all([obj._dim == 2 for obj in object_list]):
+        mirrored_compound = Sketch(mirrored_compound.wrapped)
+    elif all([obj._dim == 1 for obj in object_list]):
+        mirrored_compound = Curve(mirrored_compound.wrapped)
+    # The first object's attributes, its mirrored joints among them, carry over
+    # as they do through + and -
+    mirrored[0].copy_attributes_to(
+        mirrored_compound, ["wrapped", "_NodeMixin__children"]
+    )
     return mirrored_compound
 
 
@@ -590,6 +764,13 @@ def offset(
     objects, the openings parameter allows selected faces to be open, like
     a hollow box with no lid.
 
+    A Face that is not planar is offset within its own surface, as
+    :meth:`Face.offset_2d <topology.Face.offset_2d>` describes: its boundary
+    moves ``amount`` along the surface and the result lies on that surface.
+    On a cylinder or a cone every ``kind`` is available; on any other curved
+    surface only ``Kind.ARC``. ``min_edge_length`` applies to planar faces
+    only.
+
     Args:
         objects (Edge |  Face |  Solid |  Compound  or Iterable of): objects to offset
         amount (float): positive values external, negative internal
@@ -606,11 +787,14 @@ def offset(
     Raises:
         ValueError: missing objects
         ValueError: Invalid object type
+        ValueError: a non-planar Face cannot be offset as asked: nothing is
+            left of it, ``kind`` is not available on its surface, or it or
+            its offset reaches the apex of a cone or a pole
     """
     context: Builder | None = Builder._get_context("offset")
 
     if objects is None:
-        if context is None or context is not None and context._obj is None:
+        if context is None or not context._obj:
             raise ValueError("objects must be provided")
         object_list = [context._obj]
     else:
@@ -638,8 +822,12 @@ def offset(
         else:
             raise TypeError(f"Unsupported type {type(obj)} for {obj}")
 
-    new_faces = []
+    new_faces: list[Face] = []
     for face in faces:
+        if not face.is_planar:
+            # a curved face is offset within its own surface
+            new_faces.extend(face.offset_2d(amount, kind=kind))
+            continue
         outer_wire = face.outer_wire().offset_2d(amount, kind=kind)
         if min_edge_length is not None:
             outer_wire = outer_wire.fix_degenerate_edges(min_edge_length)
@@ -653,12 +841,7 @@ def offset(
                     )
                 else:
                     inner_wires.append(offset_wire)
-            except (
-                RuntimeError,
-                Standard_Failure,
-                Standard_ConstructionError,
-                StdFail_NotDone,
-            ):
+            except RuntimeError:  # includes every kernel failure
                 pass
 
         # inner wires may go beyond the outer wire so subtract faces
@@ -669,7 +852,7 @@ def offset(
             inner_faces = [Face(w) for w in inner_wires]
             subtraction = new_face.cut(*inner_faces)
             if isinstance(subtraction, Compound):
-                new_faces.append(new_face.unwrap(fully=True))
+                new_faces.extend(subtraction.faces())
             elif isinstance(subtraction, ShapeList):
                 new_faces.extend(subtraction)
             else:
@@ -678,13 +861,10 @@ def offset(
             new_faces.append(new_face)
     if edges:
         if len(edges) == 1 and edges[0].geom_type == GeomType.LINE:
+            # The line itself is offset, not a copy made from its ends: its
+            # location says which plane it was drawn on
             new_wires = [
-                Wire(
-                    [
-                        Edge.make_line(edges[0] @ 0.0, edges[0] @ 0.5),
-                        Edge.make_line(edges[0] @ 0.5, edges[0] @ 1.0),
-                    ]
-                ).offset_2d(amount, kind=kind, side=side, closed=closed)
+                edges[0].offset_2d(amount, kind=kind, side=side, closed=closed)
             ]
         else:
             new_wires = [
@@ -714,7 +894,9 @@ def offset(
 
     offset_compound = Compound(new_objects)
     if all([obj._dim == 3 for obj in object_list]):
-        return Part(offset_compound.wrapped)
+        result = Part(offset_compound.wrapped)
+        object_list[0].copy_attributes_to(result, ["wrapped", "_NodeMixin__children"])
+        return result
     if all([obj._dim == 2 for obj in object_list]):
         return Sketch(offset_compound.wrapped)
     if all([obj._dim == 1 for obj in object_list]):
@@ -722,69 +904,183 @@ def offset(
     return offset_compound
 
 
-def patch_surface(
-    hole: Wire | ShapeList[Edge],
-    continuity: ContinuityLevel,
-    surface_points: Iterable[VectorLike] | None = None,
-) -> Face:
-    """Generic Operation: patch_surface
-
-    Create a surface patch across a hole using each boundary edge's adjacent face
-    as a continuity constraint. In Builder mode, the resulting face is added to
-    the pending faces.
-
-    Args:
-        hole (Wire | ShapeList[Edge]): Edges defining the hole boundary. Each edge
-            must belong to exactly one adjacent support face.
-        continuity (ContinuityLevel): Continuity level between the patch and support
-            faces.
-        surface_points (Iterable[VectorLike], optional): Points used to refine the
-            patch surface. Defaults to None.
-
-    Raises:
-        ValueError: A boundary edge does not identify exactly one support face.
-
-    Returns:
-        Face: Surface patch spanning the hole.
-    """
-    context: BuildPart | None = BuildPart._get_context("patch_surface")
-    validate_inputs(context, "patch_surface", hole)
-
-    constraints: list[tuple[Edge, Face, ContinuityLevel]] = []
-    for hole_edge in hole.edges():
-        connected_faces = [
-            Face(face)
-            for face in topo_explore_connected_faces(hole_edge, hole_edge.topo_parent)
-        ]
-        if len(connected_faces) == 1:
-            support_face = connected_faces[0]
-        else:
-            oriented_faces = [
-                face
-                for face in connected_faces
-                if any(hole_edge.is_equal(edge) for edge in face.edges())
-            ]
-            if len(oriented_faces) != 1:
-                raise ValueError(
-                    "Each edge of the hole must identify exactly one support face"
-                )
-            support_face = oriented_faces[0]
-        constraints.append((hole_edge, support_face, continuity))
-
-    patch = Face.make_surface_patch(
-        constraints,
-        point_constraints=surface_points,
-    )
-    if context is not None:
-        context._add_to_context(patch)
-
-    return patch
-
-
 ProjectType: TypeAlias = Edge | Face | Wire | Vector | Vertex
 """Type of objects which can be projected"""
 
 
+def project_to_plane(
+    objects: Shape | VectorLike | Iterable[Shape | VectorLike] | None = None,
+    workplane: Plane | None = None,
+    mode: Mode = Mode.ADD,
+) -> Curve | Sketch | Compound | ShapeList[Vector]:
+    """Generic Operation: project_to_plane
+
+    Applies to 0, 1, and 2 dimensional objects.
+
+    Project objects or points onto a plane along its normal, each from its own
+    side. The operation exists so that a 3D object can be brought into a
+    sketch or line, enhanced there, and the result used to modify the object.
+
+    The objects are projected onto ``workplane``, which must always be given,
+    and the result lies in that plane's local coordinates: a Curve of edges, a
+    Sketch of faces, or a list of points. A solid, shell or compound
+    contributes its silhouette.
+
+    In BuildLine and BuildSketch the projection is drawn in the builder's own
+    coordinates like any other content and placed with it on exit, so
+    projecting onto the plane the builder was created with puts the result
+    back where the objects are. With no ``objects`` the enclosing builder's
+    object is projected, the part of a BuildPart the sketch or line is nested
+    in, so that it can be brought into the sketch, enhanced there, and the
+    result used to modify it.
+    What a builder can hold decides what is drawn: BuildLine takes edges, so
+    a face or solid contributes its edges; BuildSketch takes faces, so a face
+    casts its shadow, whichever way it curves or faces, a face edge-on to the
+    plane is skipped and a solid, shell or compound casts its silhouette, the
+    shadows of all its faces fused, holes included. Points are projected and
+    returned, never drawn, so that lines can be built from them. Edges and
+    wires cannot be drawn into BuildSketch and raise unless ``mode`` is
+    ``Mode.PRIVATE``.
+
+    Args:
+        objects (Shape | VectorLike or Iterable of, optional): objects or points
+            to project. Points and shapes cannot be mixed in one call. Defaults
+            to the object of the builder the sketch or line is nested in.
+        workplane (Plane): plane to project onto. Required, in a builder
+            as well as in algebra mode.
+        mode (Mode, optional): combination mode. Defaults to Mode.ADD.
+
+    Raises:
+        ValueError: project_to_plane doesn't accept group_by
+        ValueError: A workplane is required
+        RuntimeError: project_to_plane applies to BuildLine and BuildSketch
+        ValueError: objects are required unless the builder is nested in another
+        ValueError: Points and shapes cannot be projected together
+        ValueError: Edges and wires can only be projected into BuildSketch
+            in PRIVATE mode
+    """
+    context: Builder | None = Builder._get_context("project_to_plane")
+
+    if isinstance(objects, GroupBy):
+        raise ValueError("project_to_plane doesn't accept group_by, did you miss [n]?")
+
+    if context is not None and not isinstance(context, (BuildLine, BuildSketch)):
+        raise RuntimeError(
+            "project_to_plane applies to BuildLine and BuildSketch; "
+            "use project_to_shape in BuildPart"
+        )
+    if workplane is None:
+        raise ValueError("project_to_plane requires a workplane to project onto")
+    plane = workplane
+    validate_inputs(context, "project_to_plane")
+
+    if objects is None:
+        # The enclosing builder's object, so that a part can be brought into a
+        # sketch or line nested in its BuildPart
+        parent = context.builder_parent if context is not None else None
+        if parent is None:
+            raise ValueError(
+                "project_to_plane needs objects unless the builder is nested in "
+                "another, whose object is then projected"
+            )
+        objects = parent._obj
+
+    shape_list: list[Shape] = []
+    point_list: list[Vector] = []
+    for obj in flatten_sequence(objects):
+        if isinstance(obj, Shape) and not isinstance(obj, Vertex):
+            shape_list.append(obj)
+        else:
+            point_list.append(Vector(obj))
+    if shape_list and point_list:
+        raise ValueError("Points and shapes cannot be projected together")
+    if shape_list and all(not obj for obj in shape_list):
+        # nothing projects to nothing, of the same dimension
+        return Shape.make_composite([], shape_list[0]._dim)
+    shape_list = [obj for obj in shape_list if obj]
+
+    if point_list:
+        # A point's shadow is its local position dropped onto the plane
+        local_points = [plane.to_local_coords(pnt) for pnt in point_list]
+        return ShapeList(Vector(pnt.X, pnt.Y, 0) for pnt in local_points)
+
+    # What the builder can hold decides what is projected into it
+    if isinstance(context, BuildLine):
+        shape_list = [
+            piece
+            for obj in shape_list
+            for piece in ([obj] if isinstance(obj, (Edge, Wire)) else obj.edges())
+        ]
+    elif isinstance(context, BuildSketch) and mode != Mode.PRIVATE:
+        if any(isinstance(obj, (Edge, Wire)) for obj in shape_list):
+            raise ValueError(
+                "Edges and wires can only be projected into BuildSketch "
+                "in PRIVATE mode"
+            )
+    input_dims = {obj._dim for obj in shape_list}
+
+    projected: list[Shape] = []
+    edge_shadows: list[Shape] = []
+    with_faces = [obj for obj in shape_list if not isinstance(obj, (Edge, Wire))]
+    if with_faces:
+        # For faces the plane itself is the target, as a face large enough to
+        # catch every shadow: the objects' footprint on the plane, padded
+        footprint = plane.to_local_coords(Compound(with_faces)).bounding_box(
+            optimal=False
+        )
+        screen_center = plane.from_local_coords(
+            Vector(footprint.center().X, footprint.center().Y, 0)
+        )
+        screen = Face.make_rect(
+            2 * footprint.size.X + 1,
+            2 * footprint.size.Y + 1,
+            plane=Plane(screen_center, plane.x_dir, plane.z_dir),
+        )
+    for obj in shape_list:
+        # Each object is projected from its own side of the plane
+        above = plane.to_local_coords(obj.center()).Z > 0
+        direction = -plane.z_dir if above else plane.z_dir
+        if isinstance(obj, (Edge, Wire)):
+            edge_shadows.extend(
+                shadow
+                for edge in obj.edges()
+                for shadow in curve_shadow(edge, plane, direction)
+            )
+            continue
+        # A face-bearing object casts one silhouette: the shadows of all its
+        # faces, fused
+        shadows = [
+            shadow
+            for face in obj.faces()
+            for shadow in face_shadow(face, screen, direction)
+        ]
+        if len(shadows) > 1:
+            projected.extend(shadows[0].fuse(*shadows[1:]).clean().faces())
+        else:
+            projected.extend(shadows)
+    # Edges are a drawing: coincident shadows, from one wire or many, become one
+    if len(edge_shadows) > 1:
+        projected.extend(edge_shadows[0].fuse(*edge_shadows[1:]).clean().edges())
+    else:
+        projected.extend(edge_shadows)
+
+    local_shapes = [plane.to_local_coords(shape) for shape in projected]
+    if context is not None:
+        context._add_to_context(*local_shapes, mode=mode)
+
+    dims = {shape._dim for shape in local_shapes} or input_dims
+    result: Curve | Sketch | Compound = Compound(local_shapes)
+    if dims == {2}:
+        result = Sketch(result.wrapped)
+    elif dims == {1}:
+        result = Curve(result.wrapped)
+    return result
+
+
+@deprecated(
+    "project is deprecated; use project_to_plane for a plane and "
+    "project_to_shape for a shape."
+)
 def project(
     objects: ProjectType | Iterable[ProjectType] | None = None,
     workplane: Plane | None = None,
@@ -792,6 +1088,10 @@ def project(
     mode: Mode = Mode.ADD,
 ) -> Curve | Sketch | Compound | ShapeList[Vector]:
     """Generic Operation: project
+
+    .. deprecated::
+        Use :func:`project_to_plane` to project onto a plane and
+        :func:`~operations_part.project_to_shape` to project onto a shape.
 
     Applies to 0, 1, and 2 dimensional objects.
 
@@ -823,9 +1123,9 @@ def project(
     if isinstance(objects, GroupBy):
         raise ValueError("project doesn't accept group_by, did you miss [n]?")
 
-    if not objects and context is None:
+    if objects is None and context is None:
         raise ValueError("No object to project")
-    if not objects and context is not None and isinstance(context, BuildPart):
+    if objects is None and context is not None and isinstance(context, BuildPart):
         object_list = context.pending_edges + context.pending_faces
         context.pending_edges = []
         context.pending_faces = []
@@ -836,6 +1136,12 @@ def project(
             workplane = Plane.XY
     else:
         object_list = flatten_sequence(objects)
+        if object_list and all(not obj for obj in object_list):
+            # nothing projects to nothing, of the same dimension
+            first = object_list[0]
+            return Shape.make_composite(
+                [], first._dim if isinstance(first, Shape) else None
+            )
 
     # The size of the object determines the size of the target projection screen
     # as the screen is normal to the direction of parallel projection
@@ -878,7 +1184,7 @@ def project(
     else:
         target = Face.make_rect(3 * object_size, 3 * object_size, plane=working_plane)
 
-    if target is None:
+    if not target:
         raise ValueError("A target object could not be determined")
 
     validate_inputs(context, "project")
@@ -955,7 +1261,7 @@ def scale(
     context: Builder | None = Builder._get_context("scale")
 
     if objects is None:
-        if context is None or context is not None and context._obj is None:
+        if context is None or not context._obj:
             raise ValueError("objects must be provided")
         object_list = [context._obj]
     else:
@@ -979,16 +1285,21 @@ def scale(
         scale_compound = Sketch(scale_compound.wrapped)
     elif all([obj._dim == 1 for obj in object_list]):
         scale_compound = Curve(scale_compound.wrapped)
+    if new_objects:
+        # the scaled object's attributes, its joints scaled with it
+        new_objects[0].copy_attributes_to(
+            scale_compound, ["wrapped", "_NodeMixin__children"]
+        )
     return scale_compound.unwrap(fully=False)
 
 
-SplitType: TypeAlias = Edge | Wire | Face | Solid
+SplitType: TypeAlias = Edge | Wire | Face | Shell | Solid
 """Type of objects which can be split"""
 
 
 def split(
     objects: SplitType | Iterable[SplitType] | None = None,
-    bisect_by: Plane | Face | Shell = Plane.XZ,
+    bisect_by: Plane | Face | Shell | Iterable[Plane | Face | Shell] = Plane.XZ,
     keep: Keep = Keep.TOP,
     mode: Mode = Mode.REPLACE,
 ):
@@ -996,12 +1307,18 @@ def split(
 
     Applies to 1, 2, and 3 dimensional objects.
 
-    Bisect object with plane and keep either top, bottom or both.
+    Bisect object with plane and keep either top, bottom or both. Several
+    surfaces may be given at once, in which case they are applied together
+    and all of the pieces are kept (``keep=Keep.ALL``).
+
+    The pieces are returned as a Part, Sketch or Curve by dimension, except
+    that a Shell - a sheet - stays a Shell, or a Compound of Shells when the
+    split cut it apart, so sheet operations can continue on the result.
 
     Args:
-        objects (Edge |  Wire |  Face |  Solid or Iterable of), objects to split
-        bisect_by (Plane |  Face, optional): plane to segment part.
-            Defaults to Plane.XZ.
+        objects (Edge |  Wire |  Face |  Shell |  Solid or Iterable of), objects to split
+        bisect_by (Plane |  Face | Shell or Iterable of, optional): surface(s) to
+            segment part. Defaults to Plane.XZ.
         keep (Keep, optional): selector for which segment to keep. Defaults to Keep.TOP.
         mode (Mode, optional): combination mode. Defaults to Mode.REPLACE.
 
@@ -1011,13 +1328,60 @@ def split(
     context: Builder | None = Builder._get_context("split")
 
     if objects is None:
-        if context is None or context is not None and context._obj is None:
+        if context is None or not context._obj:
             raise ValueError("objects must be provided")
         object_list = [context._obj]
     else:
         object_list = flatten_sequence(objects)
 
     validate_inputs(context, "split", object_list)
+
+    if isinstance(context, BuildSheet):
+        if mode not in (Mode.REPLACE, Mode.PRIVATE):
+            raise ValueError("BuildSheet split requires Mode.REPLACE or Mode.PRIVATE")
+
+        current_faces = list(context.sheet_local.faces())
+        selected_faces: list[Face] = []
+        for obj in object_list:
+            if isinstance(obj, Face):
+                selected_faces.append(obj)
+            elif isinstance(obj, Shell):
+                selected_faces.extend(obj.faces())
+            else:
+                raise ValueError("BuildSheet split accepts only Face or Shell")
+        if any(face not in current_faces for face in selected_faces):
+            raise ValueError(
+                "BuildSheet split objects must belong to the current sheet"
+            )
+
+        split_faces: list[Face] = []
+        for face in selected_faces:
+            if keep == Keep.BOTH:
+                split_result = face.split(bisect_by, keep)
+                pieces = (
+                    list(split_result)
+                    if isinstance(split_result, tuple)
+                    else [split_result]
+                )
+            else:
+                pieces = [face.split(bisect_by, keep)]
+            for piece in pieces:
+                if isinstance(piece, Face):
+                    if piece:  # a side with nothing on it adds no face
+                        split_faces.append(piece)
+                elif isinstance(piece, list):
+                    split_faces.extend(piece)
+                elif isinstance(piece, Shape):
+                    split_faces.extend(piece.faces())
+
+        untouched_faces = [face for face in current_faces if face not in selected_faces]
+        result = Shell._make_sheet(untouched_faces + split_faces)
+        if not result:
+            raise ValueError("split removed the entire sheet")
+        if mode == Mode.REPLACE:
+            context._add_to_context(result, mode=Mode.REPLACE)
+            return context.sheet_local
+        return result
 
     new_objects: list[SplitType] = []
     for obj in object_list:
@@ -1027,22 +1391,36 @@ def split(
         else:
             top = obj.split(bisect_by, keep)
         for subpart in [top, bottom]:
-            if isinstance(subpart, Iterable):
+            if isinstance(subpart, Shape):
+                if subpart:  # a side with nothing on it adds nothing
+                    new_objects.append(subpart)
+            elif isinstance(subpart, Iterable):
                 new_objects.extend(subpart)
-            elif subpart is not None:
-                new_objects.append(subpart)
 
     if context is not None:
         context._add_to_context(*new_objects, mode=mode)
 
-    split_compound = Compound(new_objects)
-    if all([obj._dim == 3 for obj in object_list]):
-        return Part(split_compound.wrapped)
-    if all([obj._dim == 2 for obj in object_list]):
-        return Sketch(split_compound.wrapped)
-    if all([obj._dim == 1 for obj in object_list]):
-        return Curve(split_compound.wrapped)
-    return split_compound
+    kept: Shape
+    if all(isinstance(obj, Shell) for obj in object_list):
+        # A sheet stays a sheet: the one shell kept, or a compound of shells
+        # when the split cut it apart, as a sheet builder also gives
+        if not new_objects:
+            kept = Shell()
+        elif len(new_objects) == 1 and isinstance(new_objects[0], Shell):
+            kept = new_objects[0]
+        else:
+            kept = Compound(new_objects)
+        object_list[0].copy_attributes_to(kept, ["wrapped", "_NodeMixin__children"])
+    elif all([obj._dim == 3 for obj in object_list]):
+        kept = Part(Compound(new_objects).wrapped)
+        object_list[0].copy_attributes_to(kept, ["wrapped", "_NodeMixin__children"])
+    elif all([obj._dim == 2 for obj in object_list]):
+        kept = Sketch(Compound(new_objects).wrapped)
+    elif all([obj._dim == 1 for obj in object_list]):
+        kept = Curve(Compound(new_objects).wrapped)
+    else:
+        kept = Compound(new_objects)
+    return kept
 
 
 SweepType: TypeAlias = Compound | Edge | Wire | Face | Solid
@@ -1052,35 +1430,84 @@ SweepType: TypeAlias = Compound | Edge | Wire | Face | Solid
 def sweep(
     sections: SweepType | Iterable[SweepType] | None = None,
     path: Curve | Edge | Wire | Iterable[Edge] | None = None,
+    *,
     multisection: bool = False,
-    is_frenet: bool = False,
     transition: Transition = Transition.TRANSFORMED,
+    frame: SweepFrame = SweepFrame.CORRECTED,
     normal: VectorLike | None = None,
-    binormal: Edge | Wire | None = None,
+    binormal: VectorLike | None = None,
+    support: Face | Shell | None = None,
+    guide: Edge | Wire | None = None,
+    tolerance: float = TOLERANCE,
     clean: bool = True,
     mode: Mode = Mode.ADD,
+    is_frenet: bool | None = None,
 ) -> Part | Sketch:
     """Generic Operation: sweep
 
-    Sweep pending 1D or 2D objects along path.
+    Sweep pending 1D or 2D objects along path. The faces swept out by a 1D
+    section are returned in a Sketch that holds them as a Shell. Cross sections
+    can be positioned along ``path`` using :meth:`~topology.Mixin1D.location_at`
+    or the caret operator ``^`` (for example, ``path ^ 0`` places a location at
+    the start of the path facing along its tangent).
+
+    How a section is carried along the path is chosen by ``frame`` or by one
+    of ``normal``, ``binormal``, ``support`` and ``guide``; only one of the
+    four may be given. Everything after ``path`` is given by keyword.
+
+    A 3D section, a Solid or a Part, is swept as a solid: it is carried by the
+    frame of the path and the result is the profile it presents along the path,
+    swept, and capped by the solid at each end. See :meth:`Solid.sweep` for what
+    can be swept this way. Only sections, path, clean and mode apply to it.
 
     Args:
-        sections (Compound |  Edge |  Wire |  Face |  Solid): cross sections to sweep into object
+        sections (Compound |  Edge |  Wire |  Face |  Solid): cross sections to sweep
+            into object, or solids positioned where the sweep starts
         path (Curve |  Edge |  Wire, optional): path to follow.
             Defaults to context pending_edges.
         multisection (bool, optional): sweep multiple on path. Defaults to False.
-        is_frenet (bool, optional): use frenet algorithm. Defaults to False.
         transition (Transition, optional): discontinuity handling option.
             Defaults to Transition.TRANSFORMED.
-        normal (VectorLike, optional): fixed normal. Defaults to None.
-        binormal (Edge |  Wire, optional): guide rotation along path. Defaults to None.
+        frame (SweepFrame, optional): how a section is carried along the path:
+            CORRECTED follows the path with the least twist, FRENET
+            takes the orientation from the path's curvature, which holds a
+            section steady along a helix, and FIXED carries the section
+            without turning it. Defaults to SweepFrame.CORRECTED.
+        normal (VectorLike, optional): the direction every section faces; a
+            2D section is turned to face it and then carried without turning.
+            Defaults to None.
+        binormal (VectorLike, optional): a direction the section stays upright
+            against while it turns to follow the path. Defaults to None.
+        support (Face | Shell, optional): a surface the path lies on, to whose
+            normal the section keeps its angle. The path must be made of
+            Edges of the support. Defaults to None.
+        guide (Edge | Wire, optional): a second curve the section turns
+            towards along the path. Defaults to None.
+        tolerance (float, optional): how closely the swept surface follows the
+            true sweep. Defaults to TOLERANCE.
         clean (bool, optional): Remove extraneous internal structure. Defaults to True.
         mode (Mode, optional): combination. Defaults to Mode.ADD.
+        is_frenet (bool, optional): deprecated, to be removed in v1.0.0: use
+            ``frame=SweepFrame.FRENET`` instead. Defaults to None.
+
+    Raises:
+        ValueError: more than one of normal, binormal, support and guide is
+            given, or one is given with a frame it can't be combined with
+        ValueError: the path doesn't lie on support
+        TypeError: binormal is an Edge or Wire, which guide now takes
+        ValueError: an option that shapes the sweep of a cross section given with
+            a 3D section
     """
+    # pylint: disable=too-many-arguments
+    if is_frenet is not None:
+        frame = _frame_for_is_frenet(is_frenet, frame, normal, binormal, support, guide)
+
     context: Builder | None = Builder._get_context("sweep")
 
     if sections is None:
         section_list = []
+    elif isinstance(sections, Shape) and sections.is_empty:
+        section_list = [sections]  # one empty section, not an iterable of none
     elif isinstance(sections, Iterable):
         section_list = [sec for sec in sections if sec is not None]
     else:
@@ -1096,8 +1523,10 @@ def sweep(
         ):
             raise ValueError("path must be provided")
         path_wire = Wire(context.pending_edges)
-        context.pending_edges = []
+        context.pending_edges = ShapeList()
     else:
+        if isinstance(path, Shape) and path.is_empty:
+            raise ValueError("Cannot sweep along an empty path")
         if isinstance(path, Iterable):
             try:
                 path_wire = Wire(path)
@@ -1106,6 +1535,11 @@ def sweep(
         else:
             path_wire = Wire(path.edges()) if not isinstance(path, Wire) else path
 
+    if section_list and all(not sec for sec in section_list):
+        # nothing swept along anything is nothing, one dimension up
+        return cast(
+            Part | Sketch, Shape.make_composite([], (section_list[0]._dim or 0) + 1)
+        )
     if not section_list:
         if (
             context is not None
@@ -1120,53 +1554,67 @@ def sweep(
 
     edge_list: list[Edge] = []
     face_list: list[Face] = []
+    solid_list: list[Solid] = []
     for sec in section_list:
         if isinstance(sec, (Curve, Wire, Edge)):
             edge_list.extend(sec.edges())
+        elif sec.solids():
+            solid_list.extend(sec.solids())
         else:
             face_list.extend(sec.faces())
 
+    orientation: dict[str, Any] = {
+        "frame": frame,
+        "normal": normal,
+        "binormal": binormal,
+        "support": support,
+        "guide": guide,
+        "tolerance": tolerance,
+    }
+
     # sweep to create solids
     new_solids = []
-    binormal_mode: Wire | Vector | None
+    swept_solids: list[Solid] = []
+    if solid_list:
+        if multisection:
+            raise ValueError("multisection doesn't apply when sweeping a Solid")
+        # The sweep of a solid cleans its own result, and leaves alone one
+        # that cleaning would spoil, so these are not cleaned again below
+        with SkipClean() if SkipClean.clean and not clean else nullcontext():
+            swept_solids = [
+                Solid.sweep(solid, path_wire, transition=transition, **orientation)
+                for solid in solid_list
+            ]
     if face_list:
-        if binormal is None and normal is not None:
-            binormal_mode = Vector(normal)
-        elif isinstance(binormal, Edge):
-            binormal_mode = Wire([binormal])
-        else:
-            binormal_mode = binormal
         if multisection:
             sections = [face.outer_wire() for face in face_list]
-            new_solids = [
-                Solid.sweep_multi(sections, path_wire, True, is_frenet, binormal_mode)
-            ]
+            new_solids = [Solid.sweep_multi(sections, path_wire, **orientation)]
         else:
             new_solids = [
-                Solid.sweep(
-                    section=face,
-                    path=path_wire,
-                    make_solid=True,
-                    is_frenet=is_frenet,
-                    mode=binormal_mode,
-                    transition=transition,
-                )
+                Solid.sweep(face, path_wire, transition=transition, **orientation)
                 for face in face_list
             ]
 
-    # sweep to create faces
-    new_faces: list[Face] = []
-    if edge_list:
+    # sweep to create faces, kept together in the shell each section sweeps out
+    new_shells: list[Shell] = []
+    if edge_list and multisection:
+        new_shells.append(Shell.sweep_multi(section_list, path_wire, **orientation))
+    elif edge_list:
         for sec in section_list:
-            swept = Shell.sweep(sec, path_wire, transition)
-            new_faces.extend(swept.faces())
+            new_shells.append(
+                Shell.sweep(sec, path_wire, transition=transition, **orientation)
+            )
+    new_faces = [face for shell in new_shells for face in shell.faces()]
+
+    if clean:
+        new_solids = [solid.clean() for solid in new_solids]
+        new_shells = [shell.clean() for shell in new_shells]
+        new_faces = [face for shell in new_shells for face in shell.faces()]
+    new_solids = swept_solids + new_solids
 
     if context is not None:
         context._add_to_context(*(new_solids + new_faces), clean=clean, mode=mode)
-    elif clean:
-        new_solids = [solid.clean() for solid in new_solids]
-        new_faces = [face.clean() for face in new_faces]
 
     if new_solids:
         return Part(Compound(new_solids).wrapped)
-    return Sketch(Compound(new_faces).wrapped)
+    return Sketch(Compound(new_shells).wrapped)

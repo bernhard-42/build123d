@@ -26,33 +26,33 @@ license:
 
 """
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
-
 import os
 import re
 import unicodedata
+from io import BytesIO
 from os import PathLike, fsdecode
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import BinaryIO, Literal, TextIO, cast
 
 import svgpathtools
-from OCP.Bnd import Bnd_Box
-from OCP.BRep import BRep_Builder
-from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepTools import BRepTools
-from OCP.gp import gp_Trsf
-from OCP.Quantity import Quantity_ColorRGBA
-from OCP.RWStl import RWStl
-from OCP.STEPCAFControl import STEPCAFControl_Reader
-from OCP.TCollection import TCollection_AsciiString, TCollection_ExtendedString
-from OCP.TDataStd import TDataStd_Name
-from OCP.collections import Sequence_TDF_Label
-from OCP.TDF import TDF_Label
-from OCP.TDocStd import TDocStd_Document
-from OCP.TopAbs import TopAbs_FACE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import (
+from nanocct.BinTools import BinTools
+from nanocct.Bnd import Bnd_Box
+from nanocct.BRep import BRep_Builder
+from nanocct.BRepBndLib import BRepBndLib
+from nanocct.BRepTools import BRepTools
+from nanocct.gp import gp_Trsf
+from nanocct.Quantity import Quantity_ColorRGBA
+from nanocct.RWStl import RWStl
+from nanocct.Standard import Standard_Failure
+from nanocct.STEPCAFControl import STEPCAFControl_Reader
+from nanocct.TCollection import TCollection_AsciiString, TCollection_ExtendedString
+from nanocct.TDataStd import TDataStd_Name
+from nanocct.NCollection import NCollection_Sequence
+from nanocct.TDF import TDF_Label
+from nanocct.TDocStd import TDocStd_Document
+from nanocct.TopAbs import TopAbs_FACE
+from nanocct.TopExp import TopExp_Explorer
+from nanocct.TopoDS import (
     TopoDS_Compound,
     TopoDS_Edge,
     TopoDS_Face,
@@ -62,7 +62,7 @@ from OCP.TopoDS import (
     TopoDS_Vertex,
     TopoDS_Wire,
 )
-from OCP.XCAFDoc import (
+from nanocct.XCAFDoc import (
     XCAFDoc_ColorCurv,
     XCAFDoc_ColorGen,
     XCAFDoc_ColorSurf,
@@ -94,7 +94,7 @@ from build123d.topology import (
     downcast,
 )
 
-topods_lut = {
+topods_lut: dict[type[TopoDS_Shape], type[Shape]] = {
     TopoDS_Compound: Compound,
     TopoDS_Edge: Edge,
     TopoDS_Face: Face,
@@ -105,11 +105,16 @@ topods_lut = {
 }
 
 
-def import_brep(file_name: PathLike | str | bytes) -> Shape:
+def import_brep(
+    file_name: PathLike | str | bytes | BytesIO | BinaryIO, binary: bool = False
+) -> Shape:
     """Import shape from a BREP file
 
     Args:
-        file_name (Union[PathLike, str, bytes]): brep file
+        file_name (Union[PathLike, str, bytes, BytesIO]): brep file path or memory
+            buffer
+        binary (bool, optional): read the binary BREP format instead of text.
+            Defaults to False.
 
     Raises:
         ValueError: file not found
@@ -118,13 +123,23 @@ def import_brep(file_name: PathLike | str | bytes) -> Shape:
         Shape: build123d object
     """
     shape = TopoDS_Shape()
-    builder = BRep_Builder()
 
-    file_name_str = fsdecode(file_name)
-    BRepTools.Read_s(shape, file_name_str, builder)
+    source: str | BytesIO
+    if isinstance(file_name, (PathLike | str | bytes)):
+        source = fsdecode(file_name)
+    else:
+        source = cast(BytesIO, file_name)
+    if binary:
+        try:
+            BinTools.Read_s(shape, source)
+        except Standard_Failure:
+            pass  # leaves shape null, reported below
+    else:
+        BRepTools.Read_s(shape, source, BRep_Builder())
 
     if shape.IsNull():
-        raise ValueError(f"Could not import {file_name_str}")
+        name = source if isinstance(source, str) else "BREP stream"
+        raise ValueError(f"Could not import {name}")
 
     return Compound.cast(shape)
 
@@ -135,7 +150,7 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
     Extract shapes from a STEP file and return them as a Compound object.
 
     Args:
-        file_name (Union[PathLike, str, bytes]): file path of STEP file to import
+        filename (Union[PathLike, str, bytes]): file path of STEP file to import
 
     Raises:
         ValueError: can't open file
@@ -147,14 +162,17 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
     def get_name(label: TDF_Label) -> str:
         """Extract name and format"""
         name = ""
-        std_name = TDataStd_Name()
-        if label.IsAttribute(TDataStd_Name.GetID_s()) and label.FindAttribute(
-            TDataStd_Name.GetID_s(), std_name
-        ):
-            name = TCollection_AsciiString(std_name.Get()).ToCString()
-        # Remove characters that cause ocp_vscode to fail
+        if label.IsAttribute(TDataStd_Name.GetID_s()):
+            found, attribute = label.FindAttribute(TDataStd_Name.GetID_s())
+            if found:
+                std_name = cast(TDataStd_Name, attribute)
+                name = TCollection_AsciiString(std_name.Get()).ToCString()
+        # Control characters are dropped. A "/" separates the levels of a
+        # label path, in the viewer's object tree as in an assembly, so a
+        # label cannot hold one; other punctuation is kept so that labels
+        # survive a STEP round trip unchanged (#1548)
         clean_name = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C")
-        return clean_name.translate(str.maketrans(" .()", "____"))
+        return clean_name.replace("/", "_")
 
     def get_shape_color_from_cache(obj: TopoDS_Shape) -> Quantity_ColorRGBA | None:
         """Get the color of a shape from a cache"""
@@ -206,15 +224,14 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
 
     def build_assembly(parent_tdf_label: TDF_Label | None = None) -> list[Shape]:
         """Recursively extract object into an assembly"""
-        sub_tdf_labels = Sequence_TDF_Label()
+        sub_tdf_labels = NCollection_Sequence[TDF_Label]()
         if parent_tdf_label is None:
             shape_tool.GetFreeShapes(sub_tdf_labels)
         else:
             shape_tool.GetComponents_s(parent_tdf_label, sub_tdf_labels)
 
         sub_shapes: list[Shape] = []
-        for i in range(sub_tdf_labels.Length()):
-            sub_tdf_label = sub_tdf_labels.Value(i + 1)
+        for sub_tdf_label in sub_tdf_labels:
             if shape_tool.IsReference_s(sub_tdf_label):
                 ref_tdf_label = TDF_Label()
                 shape_tool.GetReferredShape_s(sub_tdf_label, ref_tdf_label)
@@ -265,6 +282,22 @@ def import_step(filename: PathLike | str | bytes) -> Compound:
     if len(root.children) == 1:
         root = root.children[0]
         root.parent = None
+
+    # A shape exported with a location is written as an assembly holding one
+    # instance of it. Both carry the shape's name, or if it had none the
+    # assembly has the name OCCT generates for an instance, "=>[...]". Return
+    # the shape itself, as one exported without a location is returned.
+    if isinstance(root, Compound) and len(root.children) == 1:
+        placed = root.children[0]
+        if (
+            not placed.children
+            and (placed.label == root.label or root.label.startswith("=>["))
+            and root.location == Location()
+        ):
+            placed.parent = None
+            if placed.color is None:
+                placed.color = root.color
+            root = placed
 
     return root
 
@@ -356,11 +389,12 @@ def import_svg_as_buildline_code(
         rotation = float(curve.rotation)
 
         if abs(x_radius - y_radius) <= TOLERANCE:
+            radius = x_radius if curve.large_arc == curve.sweep else -x_radius
             return (
                 "RadiusArc("
                 f"({start.real:0.{precision}g}, {start.imag:0.{precision}g}), "
                 f"({end.real:0.{precision}g}, {end.imag:0.{precision}g}), "
-                f"{x_radius:0.{precision}g}, "
+                f"{radius:0.{precision}g}, "
                 f"{not curve.large_arc})"
             )
 

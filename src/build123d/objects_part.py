@@ -35,6 +35,7 @@ from scipy.spatial import ConvexHull
 from build123d.build_common import BaseObject
 from build123d.build_enums import Align, Mode
 from build123d.build_part import BuildPart
+from build123d.build_sheet import BuildSheet
 from build123d.geometry import (
     Location,
     Plane,
@@ -61,14 +62,14 @@ class BasePartObject(Part, BaseObject):
     Base class for all BuildPart objects & operations
 
     Args:
-        solid (Solid): object to create
+        part (Solid): object to create
         rotation (RotationLike, optional): angles to rotate about axes. Defaults to (0, 0, 0)
         align (Align | tuple[Align, Align, Align] | None, optional): align MIN, CENTER,
             or MAX of object. Defaults to None
         mode (Mode, optional): combination mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -105,8 +106,6 @@ class BasePartObject(Part, BaseObject):
             parent=part.parent,
             children=part.children,
         )
-        for joint in self.joints.values():
-            joint._reparent(self)
 
 
 class Box(BasePartObject):
@@ -114,17 +113,23 @@ class Box(BasePartObject):
 
     Create a box defined by length, width, and height.
 
+    The names follow the 3D CAD convention: ``length`` is the size along the X
+    axis, ``width`` along Y and ``height`` along Z. Note that this differs from
+    :class:`~objects_sketch.Rectangle`, where ``height`` is the Y size:
+    ``Box(length=l, width=w, height=h)`` has the footprint of
+    ``Rectangle(width=l, height=w)``.
+
     Args:
-        length (float): box length
-        width (float): box width
-        height (float): box height
+        length (float): box length, the size along the X axis
+        width (float): box width, the size along the Y axis
+        height (float): box height, the size along the Z axis
         rotation (RotationLike, optional): angles to rotate about axes. Defaults to (0, 0, 0)
         align (Align | tuple[Align, Align, Align] | None, optional): align MIN, CENTER,
             or MAX of object. Defaults to (Align.CENTER, Align.CENTER, Align.CENTER)
         mode (Mode, optional): combine mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -167,7 +172,7 @@ class Cone(BasePartObject):
         mode (Mode, optional): combine mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -215,7 +220,7 @@ class ConvexPolyhedron(BasePartObject):
         mode (Mode, optional): combine mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -248,17 +253,45 @@ class _BaseHole(BasePartObject):
     """Shared functionality for hole-style part operations."""
 
     def _through_hole_depth(self) -> float:
-        """Calculate a conservative depth from the part and hole origins."""
+        """Calculate a conservative depth from the target and hole origins.
+
+        Uses the Builder's current object so a hole passes through a BuildSheet
+        reference shell as well as a BuildPart part.
+        """
         context = self._get_builder_context()
-        if context is None or context.part_local is None:
+        # An empty Builder object is falsy but not None, so test the object
+        # itself: a BuildSheet starts with an empty Shell
+        if context is None or not context._obj:
             raise ValueError("No depth provided")
 
-        part_origin = context.part_local.bounding_box().center()
+        part_origin = context._obj.bounding_box().center()
         origin_distance = max(
             (part_origin - location.position).length
             for location in self._get_object_locations()
         )
         return context.max_dimension + origin_distance
+
+    @staticmethod
+    def _check_point_angle(point_angle: float | None, depth: float | None):
+        """Raise if a drill point is asked for a through hole or with an impossible angle"""
+        if point_angle is None:
+            return
+        if depth is None:
+            raise ValueError("A drill point needs a blind hole: provide a depth")
+        if not 0 < point_angle < 180:
+            raise ValueError(
+                f"point_angle must be between 0 and 180 degrees, not {point_angle}"
+            )
+
+    @staticmethod
+    def _drill_point(radius: float, depth: float, point_angle: float) -> Solid:
+        """The cone a drill point leaves below the full diameter of a blind hole"""
+        return Solid.make_cone(
+            radius,
+            0.0,
+            radius / tan(radians(point_angle / 2.0)),
+            Plane(origin=(0, 0, -depth), z_dir=(0, 0, -1)),
+        )
 
 
 class CounterBoreHole(_BaseHole):
@@ -270,11 +303,16 @@ class CounterBoreHole(_BaseHole):
         radius (float): hole radius
         counter_bore_radius (float): counter bore radius
         counter_bore_depth (float): counter bore depth
-        depth (float, optional): hole depth, through part if None. Defaults to None
+        depth (float, optional): distance from the location to the end of the
+            cylindrical bore. Defaults to None for an automatically sized through hole
+            in Builder mode.
+        point_angle (float, optional): included angle of the drill point in degrees,
+            strictly between 0 and 180. Requires an explicit depth. Defaults to None
+            for a flat-bottomed blind hole.
         mode (Mode, optional): combination mode. Defaults to Mode.SUBTRACT
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -282,26 +320,32 @@ class CounterBoreHole(_BaseHole):
         counter_bore_radius: float,
         counter_bore_depth: float,
         depth: float | None = None,
+        point_angle: float | None = None,
         mode: Mode = Mode.SUBTRACT,
     ):
+        self._check_point_angle(point_angle, depth)
         self.radius = radius
         self.counter_bore_radius = counter_bore_radius
         self.counter_bore_depth = counter_bore_depth
+        self.point_angle = point_angle
         if depth is not None:
             self.hole_depth = depth
         else:
             self.hole_depth = self._through_hole_depth()
         self.mode = mode
 
-        fused = Solid.make_cylinder(
-            radius, self.hole_depth, Plane(origin=(0, 0, 0), z_dir=(0, 0, -1))
-        ).fuse(
+        cutters = [
             Solid.make_cylinder(
                 counter_bore_radius,
                 counter_bore_depth + self.hole_depth,
                 Plane((0, 0, -counter_bore_depth)),
             )
-        )
+        ]
+        if point_angle is not None:
+            cutters.append(self._drill_point(radius, self.hole_depth, point_angle))
+        fused = Solid.make_cylinder(
+            radius, self.hole_depth, Plane(origin=(0, 0, 0), z_dir=(0, 0, -1))
+        ).fuse(*cutters)
         if isinstance(fused, ShapeList):
             solid = Part(fused)
         else:
@@ -318,12 +362,18 @@ class CounterSinkHole(_BaseHole):
     Args:
         radius (float): hole radius
         counter_sink_radius (float): countersink radius
-        depth (float, optional): hole depth, through part if None. Defaults to None
-        counter_sink_angle (float, optional): cone angle. Defaults to 82
+        depth (float, optional): distance from the location to the end of the
+            cylindrical bore. Defaults to None for an automatically sized through hole
+            in Builder mode.
+        counter_sink_angle (float, optional): included angle of the countersink in degrees.
+            Defaults to 82.
+        point_angle (float, optional): included angle of the drill point in degrees,
+            strictly between 0 and 180. Requires an explicit depth. Defaults to None
+            for a flat-bottomed blind hole.
         mode (Mode, optional): combination mode. Defaults to Mode.SUBTRACT
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -331,8 +381,10 @@ class CounterSinkHole(_BaseHole):
         counter_sink_radius: float,
         depth: float | None = None,
         counter_sink_angle: float = 82,  # Common tip angle
+        point_angle: float | None = None,
         mode: Mode = Mode.SUBTRACT,
     ):
+        self._check_point_angle(point_angle, depth)
         self.radius = radius
         self.counter_sink_radius = counter_sink_radius
         if depth is not None:
@@ -340,12 +392,11 @@ class CounterSinkHole(_BaseHole):
         else:
             self.hole_depth = self._through_hole_depth()
         self.counter_sink_angle = counter_sink_angle
+        self.point_angle = point_angle
         self.mode = mode
         cone_height = counter_sink_radius / tan(radians(counter_sink_angle / 2.0))
 
-        fused = Solid.make_cylinder(
-            radius, self.hole_depth, Plane(origin=(0, 0, 0), z_dir=(0, 0, -1))
-        ).fuse(
+        cutters = [
             Solid.make_cone(
                 counter_sink_radius,
                 0.0,
@@ -353,7 +404,12 @@ class CounterSinkHole(_BaseHole):
                 Plane(origin=(0, 0, 0), z_dir=(0, 0, -1)),
             ),
             Solid.make_cylinder(counter_sink_radius, self.hole_depth),
-        )
+        ]
+        if point_angle is not None:
+            cutters.append(self._drill_point(radius, self.hole_depth, point_angle))
+        fused = Solid.make_cylinder(
+            radius, self.hole_depth, Plane(origin=(0, 0, 0), z_dir=(0, 0, -1))
+        ).fuse(*cutters)
         if isinstance(fused, ShapeList):
             solid = Part(fused)
         else:
@@ -377,7 +433,7 @@ class Cylinder(BasePartObject):
         mode (Mode, optional): combine mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -415,19 +471,27 @@ class Hole(_BaseHole):
 
     Args:
         radius (float): hole radius
-        depth (float, optional): hole depth, through part if None. Defaults to None
+        depth (float, optional): distance from the location to the end of the
+            cylindrical bore. Defaults to None for an automatically sized through hole
+            in Builder mode.
+        point_angle (float, optional): included angle of the drill point in degrees,
+            strictly between 0 and 180. Requires an explicit depth. Defaults to None
+            for a flat-bottomed blind hole.
         mode (Mode, optional): combination mode. Defaults to Mode.SUBTRACT
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
         radius: float,
         depth: float | None = None,
+        point_angle: float | None = None,
         mode: Mode = Mode.SUBTRACT,
     ):
+        self._check_point_angle(point_angle, depth)
         self.radius = radius
+        self.point_angle = point_angle
         if depth is not None:
             self.hole_depth = 2 * depth
         else:
@@ -442,9 +506,24 @@ class Hole(_BaseHole):
         solid = Solid.make_cylinder(
             radius, self.hole_depth, Plane(origin=hole_start, z_dir=(0, 0, -1))
         )
+        align: tuple[Align, Align, Align] | None = (
+            Align.CENTER,
+            Align.CENTER,
+            Align.CENTER,
+        )
+        if point_angle is not None:
+            # Centring would move the cone's tip into the middle, so place the
+            # cylinder where centring leaves it, depth above and below
+            half_depth = self.hole_depth / 2
+            solid = Solid.make_cylinder(
+                radius,
+                self.hole_depth,
+                Plane(origin=(0, 0, half_depth), z_dir=(0, 0, -1)),
+            ).fuse(self._drill_point(radius, half_depth, point_angle))
+            align = None
         super().__init__(
             part=solid,
-            align=(Align.CENTER, Align.CENTER, Align.CENTER),
+            align=align,
             rotation=(0, 0, 0),
             mode=mode,
         )
@@ -466,7 +545,7 @@ class Sphere(BasePartObject):
         mode (Mode, optional): combine mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -517,7 +596,7 @@ class Torus(BasePartObject):
         mode (Mode, optional): combine mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     def __init__(
         self,
@@ -574,7 +653,7 @@ class Wedge(BasePartObject):
         mode (Mode, optional): combine mode. Defaults to Mode.ADD
     """
 
-    _applies_to = [BuildPart._tag]
+    _applies_to = [BuildPart._tag, BuildSheet._tag]
 
     # pylint: disable=too-many-arguments
     # pylint: disable=too-many-positional-arguments

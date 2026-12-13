@@ -42,21 +42,34 @@ license:
 from __future__ import annotations
 
 import contextvars
+import copy as copy_module
 import functools
 import inspect
 import logging
 import sys
 import warnings
 from abc import ABC, ABCMeta, abstractmethod
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field as dataclass_field
 from itertools import product
 from math import cos, pi, sqrt
-from typing import Any, Generic, Type, TypeVar, cast
+from types import FrameType
+from typing import (
+    Any,
+    Generic,
+    Protocol,
+    SupportsIndex,
+    Type,
+    TypeVar,
+    cast,
+    overload,
+)
 
-from OCP.Standard import Standard_ConstructionError
+from nanocct.Standard import Standard_ConstructionError
 from typing_extensions import Self, deprecated
+
+from bd_materials import FinishedMaterial, resolve as resolve_material
 
 from build123d.build_enums import Align, Mode, Select
 
@@ -78,6 +91,8 @@ from build123d.build_constants import (  # pylint: disable=unused-import
 )
 from build123d.geometry import (
     Axis,
+    Color,
+    ColorLike,
     Location,
     Plane,
     Vector,
@@ -91,6 +106,7 @@ from build123d.topology import (
     Edge,
     Face,
     Joint,
+    JointDict,
     Part,
     Shape,
     ShapeList,
@@ -117,24 +133,47 @@ logger = logging.getLogger("build123d")
 
 
 def _is_point(obj):
-    """Identify points as tuples of numbers"""
-    return isinstance(obj, tuple) and all(
-        isinstance(item, (int, float)) for item in obj
+    """Identify points as tuples or lists of numbers"""
+    if isinstance(obj, tuple):
+        return all(isinstance(item, (int, float)) for item in obj)
+    return (
+        isinstance(obj, list)
+        and bool(obj)
+        and all(
+            isinstance(item, (int, float)) and not isinstance(item, bool)
+            for item in obj
+        )
     )
 
 
 T = TypeVar("T", Any, list[Any])
 
 
-def flatten_sequence(*obj: T) -> ShapeList[Any]:
-    """Convert a sequence of object potentially containing iterables into a flat list"""
+def flatten_sequence(*obj: T, points: bool = False) -> ShapeList[Any]:
+    """Convert a sequence of object potentially containing iterables into a flat list
+
+    A tuple or list of numbers is a point and is kept whole.
+
+    Args:
+        obj: objects to flatten
+        points (bool, optional): the objects are points, so a number on its own
+            is an error. Defaults to False.
+
+    Raises:
+        ValueError: a number on its own where a point is required
+    """
 
     flat_list: ShapeList[Any] = ShapeList()
     for item in obj:
         # Note: an Iterable can't be used here as it will match with Vector & Vertex
         # and break them into a list of floats. Iterators are safe to consume.
         if isinstance(item, (list, tuple, set, Iterator)) and not _is_point(item):
-            flat_list.extend(flatten_sequence(*item))
+            flat_list.extend(flatten_sequence(*item, points=points))
+        elif points and isinstance(item, (int, float)):
+            raise ValueError(
+                f"{item} is not a point, a point is a tuple or list of coordinates"
+                f" such as ({item}, 0)"
+            )
         else:
             flat_list.append(item)
 
@@ -143,29 +182,41 @@ def flatten_sequence(*obj: T) -> ShapeList[Any]:
 
 operations_apply_to = {
     "add": ["BuildPart", "BuildSketch", "BuildLine"],
-    "insert": ["BuildPart", "BuildSketch", "BuildLine"],
+    "insert": ["BuildPart", "BuildSketch", "BuildLine", "BuildSheet"],
+    "bend": ["BuildSheet"],
+    "bend_relief": ["BuildSheet"],
     "bounding_box": ["BuildPart", "BuildSketch", "BuildLine"],
-    "chamfer": ["BuildPart", "BuildSketch", "BuildLine"],
+    "chamfer": ["BuildPart", "BuildSketch", "BuildLine", "BuildSheet"],
+    "corner_fill": ["BuildSheet"],
+    "corner_relief": ["BuildSheet"],
     "draft": ["BuildPart"],
     "extrude": ["BuildPart"],
-    "fillet": ["BuildPart", "BuildSketch", "BuildLine"],
+    "fillet": ["BuildPart", "BuildSketch", "BuildLine", "BuildSheet"],
+    "flange": ["BuildSheet"],
     "full_round": ["BuildSketch"],
+    "hem": ["BuildSheet"],
+    "jog": ["BuildSheet"],
     "loft": ["BuildPart"],
     "make_brake_formed": ["BuildPart"],
     "make_face": ["BuildSketch"],
     "make_hull": ["BuildSketch"],
     "make_solid": ["BuildPart"],
-    "mirror": ["BuildPart", "BuildSketch", "BuildLine"],
+    "mirror": ["BuildPart", "BuildSketch", "BuildLine", "BuildSheet"],
+    "miter": ["BuildSheet"],
     "offset": ["BuildPart", "BuildSketch", "BuildLine"],
     "patch_surface": ["BuildPart"],
+    # project is deprecated in favour of project_to_plane and project_to_shape
     "project": ["BuildPart", "BuildSketch", "BuildLine"],
+    "project_to_plane": ["BuildSketch", "BuildLine"],
+    "project_to_shape": ["BuildPart"],
     "project_workplane": ["BuildPart"],
     "revolve": ["BuildPart"],
     "scale": ["BuildPart", "BuildSketch", "BuildLine"],
     "section": ["BuildPart"],
-    "split": ["BuildPart", "BuildSketch", "BuildLine"],
+    "split": ["BuildPart", "BuildSketch", "BuildLine", "BuildSheet"],
     "sweep": ["BuildPart", "BuildSketch"],
     "thicken": ["BuildPart"],
+    "unfold": ["BuildSheet"],
 }
 
 B = TypeVar("B", bound="Builder")
@@ -222,10 +273,17 @@ class Builder(ABC, Generic[ShapeT]):
     ):
         self.mode = mode
         self._label = ""
+        self._color: Color | None = None
+        self._material: FinishedMaterial | None = None
         self.output_placements = _normalize_placements(placements)
         self.placements = self.output_placements
         self._scope_context: AbstractContextManager[BuildScope] | None = None
         self._placed_obj: Shape | None = None
+        self._published_obj: Shape | None = None
+        # The placed output handed out while the context is open, and the
+        # local product it was placed from
+        self._open_output: Shape | None = None
+        self._open_output_source: Shape | None = None
         current_frame = inspect.currentframe()
         assert current_frame is not None
         assert current_frame.f_back is not None
@@ -237,8 +295,8 @@ class Builder(ABC, Generic[ShapeT]):
 
     @property
     @abstractmethod
-    def _obj(self) -> Shape | None:
-        """Object to pass to parent"""
+    def _obj(self) -> Shape:
+        """Object to pass to parent; the empty shape until something is built"""
         raise NotImplementedError  # pragma: no cover
 
     @_obj.setter
@@ -260,6 +318,35 @@ class Builder(ABC, Generic[ShapeT]):
     def label(self, value: str) -> None:
         """Assign a label to the builder's output object."""
         self._label = value
+
+    @property
+    def color(self) -> Color | None:
+        """Color assigned to the builder's output object."""
+        return self._color
+
+    @color.setter
+    def color(self, value: ColorLike | None) -> None:
+        """Assign a color to the builder's output object."""
+        self._color = Color(value) if value is not None else None
+
+    @property
+    def material(self) -> FinishedMaterial | None:
+        """Material assigned to the builder's output object."""
+        return self._material
+
+    @material.setter
+    def material(self, value: FinishedMaterial | str | None) -> None:
+        """Assign a material to the builder's output object, by name or
+        as a FinishedMaterial."""
+        if value is None or isinstance(value, FinishedMaterial):
+            self._material = value
+        elif isinstance(value, str):
+            self._material = resolve_material(value)
+        else:
+            raise TypeError(
+                f"Non supported type {type(value).__name__}, "
+                "need FinishedMaterial, str or None"
+            )
 
     @property
     @deprecated("Builder.new_edges is deprecated; use edges(Select.NEW) instead.")
@@ -296,11 +383,18 @@ class Builder(ABC, Generic[ShapeT]):
 
         parent_scope = _get_build_scope()
         location_context = LocationList._get_context()
-        publication_locations = (
-            tuple(location_context.locations)
-            if location_context is not None
-            else _identity_locations()
-        )
+        if builder_context is not None and not same_scope:
+            # An enclosing builder's location context does not reach a builder
+            # it does not publish to: a builder made in a function builds in its
+            # own frame and is placed by its caller, as an object is. Only the
+            # location lists entered since the enclosing builder's frame apply.
+            publication_locations = _locations_entered_since(
+                builder_context, parent_scope
+            )
+        elif location_context is not None:
+            publication_locations = tuple(location_context.locations)
+        else:
+            publication_locations = _identity_locations()
         local_locations = LocationList([Location()])
         scope = BuildScope(
             parent=parent_scope,
@@ -321,6 +415,14 @@ class Builder(ABC, Generic[ShapeT]):
     def _exit_extras(self):
         """Any builder specific exit actions"""
 
+    def _publication_product(self) -> Shape:
+        """Return the local object published to the parent on context exit."""
+        return self._obj
+
+    def _publication_result_type(self) -> Type[Shape] | None:
+        """Return the wrapper type used for placed publication products."""
+        return getattr(type(self), "_sub_class", None)
+
     def __exit__(self, exception_type, exception_value, traceback):
         """Upon exiting restore context and send object to parent"""
         scope = _get_build_scope()
@@ -332,48 +434,111 @@ class Builder(ABC, Generic[ShapeT]):
             self._scope_context.__exit__(exception_type, exception_value, traceback)
 
         try:
-            local_product = self._obj
+            construction_product = self._obj
+        except AttributeError:
+            construction_product = None
+        try:
+            local_product = self._publication_product()
         except AttributeError:
             local_product = None
-        if local_product is not None and self._label:
-            local_product.label = self._label
+        if local_product is not None:
+            # A label, color or material assigned to the placed output as the
+            # last step before exit is kept: the copy it was set on is about to
+            # be discarded, so it moves onto the product that is placed here.
+            # The builder's own attributes then go onto the product before it
+            # is published or placed, so every copy made from it carries them.
+            # Material first: a material's own color must not override one
+            # the user assigned.
+            self._keep_open_output_attributes(local_product, construction_product)
+            if self._label:
+                local_product.label = self._label
+            if self._material is not None:
+                local_product.material = self._material
+            if self._color is not None:
+                local_product.color = self._color
         if self.builder_parent is not None and self.mode != Mode.PRIVATE:
             logger.debug(
                 "Transferring object(s) to %s", type(self.builder_parent).__name__
             )
-            if local_product is None and not sys.exc_info()[1]:
+            if not local_product and not sys.exc_info()[1]:
                 warnings.warn(
-                    f"{self._obj_name} is None - {self._tag} didn't create anything",
+                    f"{self._tag} created nothing - its {self._obj_name} is empty",
                     stacklevel=2,
                 )
-        self._placed_obj = _PublicationService.publish(
+        self._published_obj = _PublicationService.publish(
             local_product,
             scope,
             self.mode,
-            result_type=getattr(type(self), "_sub_class", None),
+            result_type=self._publication_result_type(),
+            source=self,
         )
+        self._placed_obj = (
+            self._published_obj
+            if local_product is construction_product
+            else _PublicationService.place(
+                construction_product,
+                scope,
+                result_type=getattr(type(self), "_sub_class", None),
+            )
+        )
+
+        self._open_output = None
+        self._open_output_source = None
 
         logger.info("Exiting %s", type(self).__name__)
 
-    def _place_output(self) -> Shape | None:
+    def _keep_open_output_attributes(
+        self, local_product: Shape, construction_product: Shape | None
+    ) -> None:
+        """Carry label, color and material assigned to the placed output while
+        the context was open onto the product(s) it was placed from, where they
+        are not already set. The copy is current only if the product it was
+        placed from is still the builder's product; an attribute set before a
+        later operation is not kept."""
+        carried = self._open_output
+        if (
+            carried is None
+            or carried is local_product
+            or self._open_output_source is not construction_product
+        ):
+            return
+        targets = [local_product]
+        if (
+            construction_product is not None
+            and construction_product is not local_product
+        ):
+            targets.append(construction_product)
+        for target in targets:
+            if carried.label and not target.label:
+                target.label = carried.label
+            # pylint: disable=protected-access
+            if carried._material is not None and target._material is None:
+                target._material = carried._material
+            if carried._color is not None and target._color is None:
+                target._color = carried._color
+
+    def _place_output(self) -> Shape:
         """Apply publication locations and output placements to the local product."""
         scope = _get_build_scope()
         assert scope is not None and scope.owner is self
-        try:
-            local_product = self._obj
-        except AttributeError:
-            return None
-        return _PublicationService.place(
+        local_product = self._obj
+        placed = _PublicationService.place(
             local_product, scope, result_type=self._sub_class
         )
+        return local_product if placed is None else placed
 
-    def _output_obj(self) -> Shape | None:
+    def _output_obj(self) -> Shape:
         """Return placed output during and after Builder construction."""
         if self._placed_obj is not None:
             return self._placed_obj
         scope = _get_build_scope()
         if scope is not None and scope.owner is self:
-            return self._place_output()
+            # The same placed copy is handed out until the product changes, so
+            # an attribute assigned to it is still there at exit to be kept
+            if self._open_output is None or self._open_output_source is not self._obj:
+                self._open_output_source = self._obj
+                self._open_output = self._place_output()
+            return self._open_output
         return self._obj
 
     @abstractmethod
@@ -410,6 +575,30 @@ class Builder(ABC, Generic[ShapeT]):
             logger.info("%s context requested by %s", context_name, caller_name)
 
         return cast(B, result)
+
+    def _accept_publication(
+        self,
+        build_product: Shape,
+        source: Builder | None,
+        mode: Mode,
+        placements: Sequence[Location] = (Location(),),
+    ) -> None:
+        """Receive a product published by a nested Builder or object
+
+        Called on the publication target with the producing Builder, if any, so a
+        Builder that needs construction metadata from its child can read it from
+        that Builder rather than from the published topology. The default is to
+        combine the product into this Builder's context.
+
+        Args:
+            build_product (Shape): the placed product being published
+            source (Builder | None): Builder that produced it, None for objects
+            mode (Mode): combination mode
+            placements (Sequence[Location]): where the product was placed in this
+                Builder's frame, one Location per copy of it
+        """
+        del source, placements
+        self._add_to_context(build_product, mode=mode)
 
     def _add_to_context(
         self,
@@ -514,7 +703,7 @@ class Builder(ABC, Generic[ShapeT]):
                 needs_clean = clean
                 brought_in = list(typed[self._shape])
                 if mode == Mode.ADD:
-                    if self._obj is None:
+                    if not self._obj:
                         if len(typed[self._shape]) == 1:
                             combined = typed[self._shape][0]
                             history = ShapeHistory()  # nothing changed: all untouched
@@ -529,13 +718,14 @@ class Builder(ABC, Generic[ShapeT]):
                         needs_clean = False
                         history = ShapeHistory.of(combined)
                 elif mode == Mode.SUBTRACT:
-                    if self._obj is None:
+                    # a first operation that removes is a mistake, not a zero
+                    if not self._obj:
                         raise RuntimeError("Nothing to subtract from")
                     combined = self._obj.cut(*typed[self._shape])
                     needs_clean = False
                     history = ShapeHistory.of(combined)
                 elif mode == Mode.INTERSECT:
-                    if self._obj is None:
+                    if not self._obj:
                         raise RuntimeError("Nothing to intersect with")
                     combined = self._obj.intersect(Compound(typed[self._shape]))
                     needs_clean = False
@@ -550,7 +740,7 @@ class Builder(ABC, Generic[ShapeT]):
                     history = ShapeHistory.of(*objects)
                     combined = self._sub_class(list(typed[self._shape]))
 
-                if combined is None:  # empty intersection result
+                if not combined:  # empty intersection result
                     self._obj = self._sub_class()
                 elif isinstance(
                     combined, list
@@ -565,7 +755,7 @@ class Builder(ABC, Generic[ShapeT]):
                 #     else combined
                 # )
 
-                if self._obj is not None and needs_clean:
+                if needs_clean:
                     self._obj = self._obj.clean()
                     cleaned = getattr(self._obj, "_history", None)
                     if history is not None and cleaned is not None:
@@ -585,19 +775,18 @@ class Builder(ABC, Generic[ShapeT]):
             # the sub-shapes still identical to before are untouched and
             # everything else is new
             record = (history if history is not None else ShapeHistory()).with_inputs(
-                [] if self.obj_before is None else [self.obj_before.wrapped],
+                [] if not self.obj_before else [self.obj_before.wrapped],
                 (s.wrapped for s in brought_in),
             )
 
             # Cast to appropriate base types (Curve, Sketch or Part)
             # _sub_class is an abstract class variable assigned in the sub classes
             # pylint: disable=not-callable
-            if self._obj is not None:
-                if isinstance(self._obj, Compound):
-                    self._obj = self._sub_class(self._obj.wrapped)
-                else:
-                    self._obj = self._sub_class(Compound(self._shapes()).wrapped)
-                self._obj._made_by(record)
+            if isinstance(self._obj, Compound):
+                self._obj = self._sub_class(self._obj.wrapped)
+            else:
+                self._obj = self._sub_class(Compound(self._shapes()).wrapped)
+            self._obj._made_by(record)
 
             # Add to pending
             if self._tag == "BuildPart":
@@ -627,12 +816,12 @@ class Builder(ABC, Generic[ShapeT]):
         """
         vertex_list: list[Vertex] = []
         if select == Select.ALL:
-            obj_edges = [] if self._obj is None else self._obj.edges()
+            obj_edges = self._obj.edges()
             for obj_edge in obj_edges:
                 vertex_list.extend(obj_edge.vertices())
         else:
             return self._selected(Vertex, select)
-        return ShapeList(set(vertex_list))
+        return ShapeList(dict.fromkeys(vertex_list))
 
     def vertex(self, select: Select = Select.ALL) -> Vertex:
         """Return Vertex
@@ -663,7 +852,7 @@ class Builder(ABC, Generic[ShapeT]):
             ShapeList[Edge]: Edges extracted
         """
         if select == Select.ALL:
-            edge_list = ShapeList() if self._obj is None else self._obj.edges()
+            edge_list = self._obj.edges()
         else:
             edge_list = self._selected(Edge, select)
         return ShapeList(edge_list)
@@ -697,7 +886,7 @@ class Builder(ABC, Generic[ShapeT]):
             ShapeList[Wire]: Wires extracted
         """
         if select == Select.ALL:
-            wire_list = ShapeList() if self._obj is None else self._obj.wires()
+            wire_list = self._obj.wires()
         else:
             wire_list = Wire.combine(self.edges(select))
         return ShapeList(wire_list)
@@ -731,7 +920,7 @@ class Builder(ABC, Generic[ShapeT]):
             ShapeList[Face]: Faces extracted
         """
         if select == Select.ALL:
-            face_list = ShapeList() if self._obj is None else self._obj.faces()
+            face_list = self._obj.faces()
         else:
             face_list = self._selected(Face, select)
         return ShapeList(face_list)
@@ -765,7 +954,7 @@ class Builder(ABC, Generic[ShapeT]):
             ShapeList[Solid]: Solids extracted
         """
         if select == Select.ALL:
-            solid_list = ShapeList() if self._obj is None else self._obj.solids()
+            solid_list = self._obj.solids()
         else:
             solid_list = self._selected(Solid, select)
         return ShapeList(solid_list)
@@ -793,8 +982,6 @@ class Builder(ABC, Generic[ShapeT]):
         select: Select,
     ) -> ShapeList:
         """Shapes of one type as the object's own record classifies them."""
-        if self._obj is None:
-            return ShapeList()
         if cls == Vertex:
             return self._obj.vertices(select)
         if cls == Edge:
@@ -823,8 +1010,6 @@ class Builder(ABC, Generic[ShapeT]):
     ) -> ShapeList:
         """Extract Shapes"""
         obj_type = self._shape if obj_type is None else obj_type
-        if self._obj is None:
-            return ShapeList()
 
         if obj_type == Vertex:
             return self._obj.vertices()
@@ -915,42 +1100,98 @@ def validate_inputs(
         context.validate_inputs(validating_class, objects)
 
 
-class LocationList:
+class LocationList(list[Location]):
     """Location Context
 
-    A stateful context of active locations. At least one must be active
-    at all times. Locations are expressed in the Builder's local Plane.XY
-    construction coordinates. Consequently, ordinary ``Vector`` and tuple
-    arithmetic is already local and no workplane-aware Vector monkeypatch is
-    required; output placements are applied only when the product is published.
+    A stateful context of active locations, and a ``list`` of them. At least
+    one must be active at all times. Locations are expressed in the Builder's
+    local Plane.XY construction coordinates. Consequently, ordinary ``Vector``
+    and tuple arithmetic is already local and no workplane-aware Vector
+    monkeypatch is required; output placements are applied only when the
+    product is published.
+
+    A list made inside another location context holds its own locations
+    composed with that context's. It is edited like any list - appended to,
+    sliced, sorted, concatenated with ``+`` - except while it is the active
+    context, whose locations were fixed on entry, or when the enclosing context
+    had several locations, since its entries are then a product and don't
+    stand for single own locations. ``*`` composes two lists; it doesn't
+    repeat one.
 
     Args:
-        locations (list[Location]): list of locations to add to the context
-
+        locations (Iterable[Location]): the locations, composed with the
+            enclosing context where there is one
+        own_locations (list[Location], optional): the locations before that
+            composition; needed when ``group`` has several locations, derived
+            otherwise
+        group (tuple[Location, ...], optional): the enclosing context's
+            locations the contents were composed with. Defaults to the active
+            location context's when ``own_locations`` is given, else to the
+            identity.
     """
+
+    def __init__(
+        self,
+        locations: Iterable[Location],
+        own_locations: list[Location] | None = None,
+        group: tuple[Location, ...] | None = None,
+    ):
+        super().__init__(locations)
+        self._scope_context: AbstractContextManager[BuildScope] | None = None
+        self._python_frame: FrameType | None = None
+        if group is None:
+            context = LocationList._get_context() if own_locations is not None else None
+            group = tuple(context) if context is not None else (Location(),)
+        self._group = group
+        # With one location in the group each entry stands for one own location
+        # and the own locations are derived from the entries; with several the
+        # entries are a product and the own locations are kept as given
+        self._frozen_own: list[Location] | None = None
+        if len(group) > 1:
+            if own_locations is None:
+                raise ValueError(
+                    "own_locations are needed for a group of several locations"
+                )
+            self._frozen_own = list(own_locations)
+        self._group_inverse: Location | None = (
+            group[0].inverse() if len(group) == 1 and group[0] != Location() else None
+        )
 
     @property
     def locations(self) -> list[Location]:
         """Current locations in local construction coordinates."""
-        return self.local_locations
+        return self
 
-    def __init__(self, locations: list[Location]):
-        self._scope_context: AbstractContextManager[BuildScope] | None = None
-        self.local_locations = locations
+    @property
+    def local_locations(self) -> list[Location]:
+        """Current locations in local construction coordinates."""
+        return self
+
+    @property
+    def _own_locations(self) -> list[Location]:
+        """The locations before composition with the enclosing context, for a
+        builder entered in another frame that must not inherit that context"""
+        if self._frozen_own is not None:
+            return self._frozen_own
+        if self._group_inverse is None:
+            return list(self)
+        return [self._group_inverse * location for location in self]
 
     def __enter__(self):
         """Upon entering create a token to restore contextvars"""
+        current_frame = inspect.currentframe()
+        self._python_frame = current_frame.f_back if current_frame else None
         active_scope = _get_build_scope()
         if active_scope is not None:
             location_scope = active_scope.derive(
-                operation_locations=tuple(self.locations),
+                operation_locations=tuple(self),
                 owner=self,
                 location_context=self,
                 object_context=_object_scope_for(active_scope),
             )
         else:
             location_scope = BuildScope(
-                operation_locations=tuple(self.locations),
+                operation_locations=tuple(self),
                 owner=self,
                 location_context=self,
             )
@@ -958,10 +1199,7 @@ class LocationList:
         self._scope_context.__enter__()
 
         logger.info(
-            "%s is pushing %d points: %s",
-            type(self).__name__,
-            len(self.local_locations),
-            self.local_locations,
+            "%s is pushing %d points: %s", type(self).__name__, len(self), list(self)
         )
         return self
 
@@ -969,12 +1207,149 @@ class LocationList:
         """Upon exiting restore context"""
         assert self._scope_context is not None
         self._scope_context.__exit__(exception_type, exception_value, traceback)
-        logger.info(
-            "%s is popping %d points", type(self).__name__, len(self.local_locations)
+        self._scope_context = None
+        logger.info("%s is popping %d points", type(self).__name__, len(self))
+
+    # Editing: the list contents are authoritative, so an edit needs nothing
+    # beyond the list's own behaviour, where an edit is meaningful at all
+
+    def _check_editable(self) -> None:
+        """Raise unless the entries can be changed or added to"""
+        if self._scope_context is not None:
+            raise RuntimeError(
+                f"{type(self).__name__} can't be changed while it is the active "
+                "location context"
+            )
+        self._check_entries_stand_alone()
+
+    def _check_entries_stand_alone(self) -> None:
+        """Raise unless each entry stands for one own location"""
+        if self._frozen_own is not None:
+            raise ValueError(
+                f"{type(self).__name__} was made inside a context of "
+                f"{len(self._group)} locations, so its entries are a product "
+                "that can't be changed or added to"
+            )
+
+    def append(self, location: Location) -> None:
+        self._check_editable()
+        super().append(location)
+
+    def extend(self, locations: Iterable[Location]) -> None:
+        self._check_editable()
+        super().extend(locations)
+
+    def insert(self, index: SupportsIndex, location: Location) -> None:
+        self._check_editable()
+        super().insert(index, location)
+
+    def remove(self, location: Location) -> None:
+        self._check_editable()
+        super().remove(location)
+
+    def pop(self, index: SupportsIndex = -1) -> Location:
+        self._check_editable()
+        return super().pop(index)
+
+    def clear(self) -> None:
+        self._check_editable()
+        super().clear()
+
+    def reverse(self) -> None:
+        self._check_editable()
+        super().reverse()
+
+    def sort(
+        self, *, key: Callable[[Location], Any] | None = None, reverse: bool = False
+    ) -> None:
+        self._check_editable()
+        super().sort(key=key, reverse=reverse)
+
+    def __setitem__(self, index, value) -> None:
+        self._check_editable()
+        super().__setitem__(index, value)
+
+    def __delitem__(self, index: SupportsIndex | slice) -> None:
+        self._check_editable()
+        super().__delitem__(index)
+
+    def __iadd__(self, other: Iterable[Location]) -> Self:  # type: ignore[override]
+        self._check_editable()
+        super().__iadd__(other)
+        return self
+
+    @overload
+    def __getitem__(self, key: SupportsIndex) -> Location: ...
+
+    @overload
+    def __getitem__(self, key: slice) -> LocationList: ...
+
+    def __getitem__(self, key: SupportsIndex | slice) -> Location | LocationList:
+        """A slice is a LocationList. A slice of a list made inside a context of
+        several locations stands on its own, its entries being a product."""
+        if isinstance(key, slice):
+            return LocationList(
+                super().__getitem__(key),
+                group=self._group if self._frozen_own is None else None,
+            )
+        return super().__getitem__(key)
+
+    def copy(self) -> LocationList:
+        return LocationList(self, own_locations=self._frozen_own, group=self._group)
+
+    def __add__(self, other: Iterable[Location]) -> LocationList:  # type: ignore[override]
+        """Concatenate with locations into a LocationList"""
+        if not isinstance(other, Iterable):
+            return NotImplemented
+        self._check_entries_stand_alone()
+        return LocationList([*self, *other], group=self._group)
+
+    def __radd__(self, other: Iterable[Location]) -> LocationList:
+        """Concatenate locations and this list into a LocationList"""
+        if not isinstance(other, Iterable):
+            return NotImplemented
+        self._check_entries_stand_alone()
+        return LocationList([*other, *self], group=self._group)
+
+    def __mul__(self, other: LocationList) -> LocationList:  # type: ignore[override]
+        """Compose two location lists: every location of this list applied to
+        every location of ``other``, in the order nesting ``other`` inside this
+        list would place them. This list stands as it is, composed with any
+        enclosing context; ``other`` contributes its own locations, so that
+        context is not applied twice."""
+        if not isinstance(other, LocationList):
+            return NotImplemented
+        # pylint: disable=protected-access
+        return LocationList(
+            [outer * inner for outer in self for inner in other._own_locations],
+            own_locations=[
+                outer * inner
+                for outer in self._own_locations
+                for inner in other._own_locations
+            ],
+            group=self._group,
         )
 
-    def __iter__(self):
-        return iter(self.locations)
+    def moved(self, location: Location | Plane) -> LocationList:
+        """This list moved as a whole, each entry composed with ``location``:
+        what ``location * self`` and ``plane * self`` give. The result of a
+        list made inside a context of several locations stands on its own."""
+        placement = Location(location) if isinstance(location, Plane) else location
+        return LocationList(
+            [placement * entry for entry in self],
+            group=self._group if self._frozen_own is None else None,
+        )
+
+    def __rmul__(self, other: Location | Plane) -> LocationList:  # type: ignore[override,misc]
+        """A Location or Plane on the left moves the list as a whole; ``*``
+        never repeats a list"""
+        if isinstance(other, (Location, Plane)):
+            return self.moved(other)
+        return NotImplemented
+
+    def __imul__(self, other: Any) -> Any:  # type: ignore[misc]
+        """``*=`` composes, through ``__mul__``; it doesn't repeat"""
+        return NotImplemented
 
     @classmethod
     def _get_context(cls):
@@ -1085,11 +1460,9 @@ class HexLocations(LocationList):
         # Convert to locations and store the reference plane
         local_locations = [Location(point) for point in points]
 
-        self.local_locations = Locations._move_to_existing(
-            local_locations
-        )  #: values in local construction coordinates
-
-        super().__init__(self.local_locations)
+        super().__init__(
+            Locations._move_to_existing(local_locations), own_locations=local_locations
+        )
 
 
 class PolarLocations(LocationList):
@@ -1140,11 +1513,9 @@ class PolarLocations(LocationList):
                 )
             )
 
-        self.local_locations = Locations._move_to_existing(
-            local_locations
-        )  #: values independent of workplanes
-
-        super().__init__(self.local_locations)
+        super().__init__(
+            Locations._move_to_existing(local_locations), own_locations=local_locations
+        )
 
 
 class Locations(LocationList):
@@ -1181,7 +1552,7 @@ class Locations(LocationList):
                 local_locations.append(Location(point))
             elif isinstance(point, Vertex):
                 local_locations.append(Location(Vector(point)))
-            elif isinstance(point, tuple):
+            elif isinstance(point, (tuple, list)):
                 local_locations.append(Location(Vector(point)))
             elif isinstance(point, Plane):
                 local_locations.append(Location(point))
@@ -1192,10 +1563,9 @@ class Locations(LocationList):
             else:
                 raise ValueError(f"Locations doesn't accept type {type(point)}")
 
-        self.local_locations = Locations._move_to_existing(
-            local_locations
-        )  #: values independent of workplanes
-        super().__init__(self.local_locations)
+        super().__init__(
+            Locations._move_to_existing(local_locations), own_locations=local_locations
+        )
 
     @staticmethod
     def _move_to_existing(local_locations: list[Location]) -> list[Location]:
@@ -1231,7 +1601,6 @@ class GridLocations(LocationList):
         y_count (int): number of vertical points
         align (Union[Align, tuple[Align, Align]], optional): align min, center, or max of object.
             Defaults to (Align.CENTER, Align.CENTER).
-
 
     Attributes:
         x_spacing (float): horizontal spacing
@@ -1283,11 +1652,10 @@ class GridLocations(LocationList):
             for i, j in product(range(x_count), range(y_count))
         ]
 
-        self.local_locations = Locations._move_to_existing(
-            local_locations
-        )  #: values independent of workplanes
         self.planes: list[Plane] = []
-        super().__init__(self.local_locations)
+        super().__init__(
+            Locations._move_to_existing(local_locations), own_locations=local_locations
+        )
 
 
 class _InheritedScopeValue:
@@ -1309,6 +1677,44 @@ def _scope_value(
 ) -> _ScopeValueT:
     """Resolve a derive argument while preserving the field's static type."""
     return inherited if value is _INHERITED_SCOPE_VALUE else cast(_ScopeValueT, value)
+
+
+def _called_from(frame: FrameType | None, ancestor: FrameType | None) -> bool:
+    """Whether ``frame`` is executing in a call made, directly or not, from
+    ``ancestor``; the frame itself does not count"""
+    caller = frame.f_back if frame is not None else None
+    while caller is not None:
+        if caller is ancestor:
+            return True
+        caller = caller.f_back
+    return False
+
+
+def _locations_entered_since(
+    builder: Builder, scope: BuildScope | None
+) -> tuple[Location, ...]:
+    """Compose the location lists entered in calls made from ``builder``'s frame.
+
+    Walks ``scope`` out to the scope ``builder`` owns. Location lists entered in
+    ``builder``'s own frame, or in its callers, belong to its build and are left
+    out; the rest are composed from their own locations, outermost first.
+    """
+    inner: list[LocationList] = []
+    while scope is not None and scope.owner is not builder:
+        owner = scope.owner
+        if isinstance(owner, LocationList) and _called_from(
+            owner._python_frame, builder._python_frame
+        ):
+            inner.append(owner)
+        scope = scope.parent
+    locations = [Location()]
+    for location_list in reversed(inner):
+        locations = [
+            group * local
+            for group in locations
+            for local in location_list._own_locations
+        ]
+    return tuple(locations)
 
 
 def _identity_locations() -> tuple[Location, ...]:
@@ -1600,14 +2006,25 @@ class _PublicationService:
         )
 
     @staticmethod
+    def placements(scope: BuildScope) -> list[Location]:
+        """Where a scope's product is placed in its publication target's frame:
+        every publication location combined with every output placement"""
+        return [
+            publication * output
+            for publication in scope.publication_locations
+            for output in scope.output_placements
+        ]
+
+    @classmethod
     def place(
+        cls,
         build_product: Shape | None,
         scope: BuildScope,
         *,
         result_type: Type[Shape] | None = None,
     ) -> Shape | None:
         """Apply every publication/output placement combination exactly once."""
-        if build_product is None or getattr(build_product, "_wrapped", None) is None:
+        if build_product is None:
             return None
         if scope.publication_locations == (Location(),) and scope.output_placements == (
             Location(),
@@ -1615,11 +2032,7 @@ class _PublicationService:
             return build_product
 
         placement_source = _PublicationService._topology_copy(build_product)
-        placed = [
-            publication * output * placement_source
-            for publication in scope.publication_locations
-            for output in scope.output_placements
-        ]
+        placed = [placement * placement_source for placement in cls.placements(scope)]
         if not all(isinstance(placed_product, Shape) for placed_product in placed):
             return build_product
         if len(placed) == 1:
@@ -1631,11 +2044,23 @@ class _PublicationService:
                     if build_product._dim is not None
                     else Compound
                 )
+            if not issubclass(result_type, Compound):
+                # Curve, Sketch and Part are Compounds and can hold one copy per
+                # placement; a concrete topology type such as Shell cannot, so
+                # collect those placements in a plain Compound instead.
+                result_type = Compound
             result = result_type(Compound(placed).wrapped)
         build_product.copy_attributes_to(
             result,
-            exceptions=("wrapped", "_NodeMixin__children"),
+            exceptions=("wrapped", "_NodeMixin__children", "joints"),
         )
+        # The placed copy is the local product moved, so its joints move with it,
+        # where copy_attributes_to would keep them where they are in the world
+        if isinstance(result, (Solid, Compound)) and getattr(
+            build_product, "joints", None
+        ):
+            result.joints = copy_module.deepcopy(build_product.joints)
+            JointDict._adopt(result)
         return result
 
     @classmethod
@@ -1648,8 +2073,14 @@ class _PublicationService:
         result_type: Type[Shape] | None = None,
         place: bool = True,
         preserve_identity: bool = False,
+        source: Builder | None = None,
     ) -> Shape | None:
-        """Place a product and dispatch it once to its publication target."""
+        """Place a product and dispatch it once to its publication target.
+
+        ``source`` is the Builder that produced the product, when a Builder did,
+        and is passed to the target so construction metadata can travel between
+        Builders instead of being attached to the published Shape.
+        """
         placed = (
             cls.place(build_product, scope, result_type=result_type)
             if place
@@ -1668,12 +2099,19 @@ class _PublicationService:
         if placed is None or target is None or mode == Mode.PRIVATE:
             return placed
 
-        if target._tag not in {"BuildPart", "BuildSketch", "BuildLine"}:
+        if target._tag not in {
+            "BuildPart",
+            "BuildSheet",
+            "BuildSketch",
+            "BuildLine",
+        }:
             raise RuntimeError(
                 f"Unsupported publication target {type(target).__name__}"
             )
 
-        target._add_to_context(placed, mode=mode)
+        target._accept_publication(
+            placed, source, mode, placements=cls.placements(scope)
+        )
         return placed
 
 
@@ -1736,11 +2174,19 @@ class BaseObject(metaclass=BaseObjectMeta):
 
 # Type variable representing the return type of the wrapped function
 T2 = TypeVar("T2")
+_T2_co = TypeVar("_T2_co", covariant=True)
+
+
+class _ContextSelector(Protocol[_T2_co]):
+    """A selector of the builder in context: select is optional and may be
+    given by keyword, which a plain Callable type cannot say"""
+
+    def __call__(self, select: Select = Select.ALL) -> _T2_co: ...
 
 
 def __gen_context_component_getter(
     func: Callable[[Builder, Select], T2],
-) -> Callable[[Select], T2]:
+) -> _ContextSelector[T2]:
     """
     Wraps a Builder method to automatically provide the Builder context.
 
@@ -1755,7 +2201,7 @@ def __gen_context_component_getter(
               a `Select` instance as its second argument.
 
     Returns:
-        Callable[T2]: A callable that takes only a `Select` argument and
+        A callable that takes only an optional `Select` argument and
         internally retrieves the Builder context to call the original method.
 
     Raises:

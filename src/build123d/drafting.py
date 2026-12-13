@@ -33,6 +33,8 @@ from typing import cast, ClassVar, TypeAlias
 
 from collections.abc import Iterable
 
+from typing_extensions import deprecated
+
 from build123d.build_constants import IN, MM
 from build123d.build_enums import (
     Align,
@@ -149,7 +151,7 @@ class Arrow(BaseSketchObject):
         shaft_pen = shaft_path.perpendicular_line(shaft_width, 0)
         shaft = sweep(shaft_pen, shaft_path, mode=Mode.PRIVATE)
 
-        arrow = cast(Compound, arrow_head.fuse(shaft)).clean()
+        arrow = arrow_head.fuse(shaft).clean()
 
         super().__init__(arrow, rotation=0, align=None, mode=mode)
 
@@ -161,8 +163,8 @@ PathDescriptor: TypeAlias = Wire | Edge | list[PointLike]
 
 
 @dataclass
-class Draft:
-    """Draft
+class Drafting:
+    """Drafting
 
     Documenting build123d designs with dimension and extension lines as well as callouts.
 
@@ -248,7 +250,7 @@ class Draft:
         else:
             qualified_display_units = display_units
 
-        unit_str = Draft.unit_LUT[self.is_metric] if qualified_display_units else ""
+        unit_str = Drafting.unit_LUT[self.is_metric] if qualified_display_units else ""
         if tolerance is None:
             tolerance_str = ""
         elif isinstance(tolerance, float):
@@ -264,11 +266,17 @@ class Draft:
             return_value = f"{measurement}{unit_str}{tolerance_str}"
         else:
             whole_part = floor(number / IN)
+            numerator = round((number / IN - whole_part) * self.fractional_precision)
+            if numerator == self.fractional_precision:
+                # The fraction rounded up to a whole inch, carry it over
+                whole_part += 1
+                numerator = 0
             numerator, denominator = simplify_fraction(
-                round((number / IN - whole_part) * self.fractional_precision),
-                self.fractional_precision,
+                numerator, self.fractional_precision
             )
-            if whole_part == 0:
+            if numerator == 0:
+                return_value = f"{whole_part}{unit_str}{tolerance_str}"
+            elif whole_part == 0:
                 return_value = f"{numerator}/{denominator}{unit_str}{tolerance_str}"
             else:
                 return_value = (
@@ -327,6 +335,18 @@ class Draft:
         return Location(path.position_at(u_value), (0, 0, 1), angle)
 
 
+@deprecated("Draft is deprecated; use Drafting instead.")
+class Draft(Drafting):
+    """Draft
+
+    .. deprecated::
+        Use :class:`~drafting.Drafting` instead; the new name no longer
+        differs from the :func:`~operations_part.draft` operation only by
+        the case of a letter.
+
+    """
+
+
 class DimensionLine(BaseSketchObject):
     """Sketch Object: DimensionLine
 
@@ -340,10 +360,15 @@ class DimensionLine(BaseSketchObject):
     Type 2) The text fit within the path and the arrows go outside
     Type 3) Neither the text nor the arrows fit within the path
 
+    Attributes:
+        label_str (str): Resolved text used to create the label. Changing this
+            attribute does not rebuild the geometry.
+
     Args:
-        path (PathDescriptor): a very general type of input used to describe the path the
-            dimension line will follow.
-        draft (Draft): instance of Draft dataclass
+        path (Wire | Edge | list[Vector | Vertex | tuple[float, float, float]]): a
+            very general type of input used to describe the path the dimension
+            line will follow.
+        draft (Drafting): instance of Drafting dataclass
         sketch (Sketch): the Sketch being created to check for possible overlaps. In builder
             mode the active Sketch will be used if None is provided.
         label (str, optional): a text string which will replace the length (or
@@ -369,7 +394,7 @@ class DimensionLine(BaseSketchObject):
     def __init__(
         self,
         path: PathDescriptor,
-        draft: Draft,
+        draft: Drafting,
         sketch: Sketch | None = None,
         label: str | None = None,
         arrows: tuple[bool, bool] = (True, True),
@@ -379,19 +404,22 @@ class DimensionLine(BaseSketchObject):
     ):
 
         context = BuildSketch._get_context(self)
-        if sketch is None and not (context is None or context.sketch is None):
+        if sketch is None and not (context is None or not context.sketch):
             sketch = context.sketch
 
         # Create a wire modelling the path of the dimension lines from a variety of input types
-        if isinstance(path, Iterable) and len(path) > 2:
-            raise ValueError("Only two points are allowed for dimension lines")
-        path_obj = Draft._process_path(path)  # Edge or Wire
+        if isinstance(path, Iterable):
+            path = list(path)
+            if len(path) > 2:
+                raise ValueError("Only two points are allowed for dimension lines")
+        path_obj = Drafting._process_path(path)  # Edge or Wire
         path_length = path_obj.length
 
         self.dimension = path_length  #: length of the dimension
 
         # Generate the label
         label_str = draft._label_to_str(label, path_obj, label_angle, tolerance)
+        self.label_str: str = label_str
         label_shape = Text(
             txt=label_str,
             font_size=draft.font_size,
@@ -406,10 +434,11 @@ class DimensionLine(BaseSketchObject):
         if arrows.count(True) == 0:
             raise ValueError("No output - no arrows selected")
         shaft_length = (path_length - label_length) / 2 - draft.pad_around_text
-        if (
+        arrows_inside = (
             label_length + arrows.count(True) * draft.arrow_length < path_length
             and shaft_length > draft.arrow_length / 2
-        ):
+        )
+        if arrows_inside:
             shaft_pair = [
                 path_obj.trim(0.0, shaft_length / path_length),
                 path_obj.trim(1.0 - shaft_length / path_length, 1.0),
@@ -440,50 +469,41 @@ class DimensionLine(BaseSketchObject):
                     mode=Mode.PRIVATE,
                 )
             )
-        # Calculate the possible locations for the label
+        # Place the label by rule, in the order drafting practice prefers: in
+        # the middle of the path when it fits there, between the arrows or,
+        # with the arrows outside, between their tips. Otherwise beyond the
+        # end of the path, or beyond the start when that is the only arrow.
         overage = shaft_length + draft.pad_around_text + label_length / 2
-        label_u_values = [0.5, -overage / path_length, 1 + overage / path_length]
+        label_u_values = [1 + overage / path_length, -overage / path_length]
+        if not arrows[1]:
+            label_u_values.reverse()
+        if arrows_inside or label_length <= path_length:
+            label_u_values.insert(0, 0.5)
 
-        d_lines = {}
+        # Given a sketch to avoid, take the first place that is clear of it,
+        # or failing that the first of those that overlap it least
+        places = []  # (area of overlap with the sketch, label) of each place tried
         for u_value in label_u_values:
-            select_arrow_shapes = [
+            flip_label = path_obj.tangent_at(u_value).get_angle(Vector(1, 0, 0)) >= 180
+            loc = Drafting._sketch_location(path_obj, u_value, flip_label)
+            placed_label = label_shape.located(loc)
+            overlap = None if sketch is None else placed_label.intersect(sketch)
+            overlap_area = sum(f.area for f in overlap.faces()) if overlap else 0.0
+            places.append((overlap_area, placed_label))
+            if overlap_area == 0.0:
+                break
+
+        d_line = Sketch(
+            [
                 arrow_shape
                 for add_arrow, arrow_shape in zip(arrows, arrow_shapes)
                 if add_arrow
             ]
-            d_line = Sketch(select_arrow_shapes)
-            flip_label = path_obj.tangent_at(u_value).get_angle(Vector(1, 0, 0)) >= 180
-            loc = Draft._sketch_location(path_obj, u_value, flip_label)
-            placed_label = label_shape.located(loc)
-            self_intersection = cast(
-                Sketch | None, Sketch.intersect(d_line, placed_label)
-            )
-            if self_intersection is None:
-                self_intersection_area = 0.0
-            else:
-                self_intersection_area = sum(f.area for f in self_intersection.faces())
-            d_line += placed_label
-            bbox_size = d_line.bounding_box().diagonal
+        )
+        least = min(area for area, _ in places)
+        d_line += next(label for area, label in places if area <= least + TOLERANCE)
 
-            # Minimize size while avoiding intersections
-            if sketch is None:
-                common_area = 0.0
-            else:
-                line_intersection = cast(
-                    Sketch | None, Sketch.intersect(d_line, sketch)
-                )
-                if line_intersection is None:
-                    common_area = 0.0
-                else:
-                    common_area = sum(f.area for f in line_intersection.faces())
-            common_area += self_intersection_area
-            score = (d_line.area - 10 * common_area) / bbox_size
-            d_lines[d_line] = score
-
-        # Sort by score to find the best option
-        sorted_d_lines = sorted(d_lines.items(), key=lambda x: x[1])
-
-        super().__init__(obj=sorted_d_lines[-1][0], rotation=0, align=None, mode=mode)
+        super().__init__(obj=d_line, rotation=0, align=None, mode=mode)
 
 
 # Angular tolerance for how close a vector ``offset`` must be to perpendicular
@@ -502,10 +522,15 @@ class ExtensionLine(BaseSketchObject):
     Typically used for (but not restricted to) outside dimensions, with a pair of lines
     extending from the edge of a part to a dimension line.
 
+    Attributes:
+        label_str (str): Resolved text used to create the label. Changing this
+            attribute does not rebuild the geometry.
+
     Args:
-        border (PathDescriptor): a very general type of input defining the object to
-            be dimensioned. Typically this value would be extracted from the part but is
-            not restricted to this use.
+        border (Wire | Edge | list[Vector | Vertex | tuple[float, float, float]]): a
+            very general type of input defining the object to be dimensioned.
+            Typically this value would be extracted from the part but is not
+            restricted to this use.
         offset (float | VectorLike): displacement of the dimension line from the edge of
             the object. A ``float`` is a signed perpendicular distance (the legacy
             behaviour, where the sign selects the side). A ``VectorLike`` is an explicit
@@ -515,7 +540,7 @@ class ExtensionLine(BaseSketchObject):
             ``measurement_direction`` is also given the two must be perpendicular,
             otherwise the dimension line direction is inferred perpendicular to the
             offset.
-        draft (Draft): instance of Draft dataclass
+        draft (Drafting): instance of Drafting dataclass
         label (str, optional): a text string which will replace the length (or arc length)
             that would otherwise be extracted from the provided path. Providing a label is
             useful when illustrating a parameterized input where the name of an argument
@@ -542,7 +567,7 @@ class ExtensionLine(BaseSketchObject):
         self,
         border: PathDescriptor,
         offset: float | VectorLike,
-        draft: Draft,
+        draft: Drafting,
         sketch: Sketch | None = None,
         label: str | None = None,
         arrows: tuple[bool, bool] = (True, True),
@@ -553,7 +578,7 @@ class ExtensionLine(BaseSketchObject):
     ):
 
         context = BuildSketch._get_context(self)
-        if sketch is None and not (context is None or context.sketch is None):
+        if sketch is None and not (context is None or not context.sketch):
             sketch = context.sketch
 
         # offset is either a signed scalar (legacy) or an explicit displacement vector.
@@ -573,7 +598,7 @@ class ExtensionLine(BaseSketchObject):
             offset_vector = Vector(offset_vector.X, offset_vector.Y)
 
         # Create a wire modelling the path of the dimension lines from a variety of input types
-        object_to_measure = Draft._process_path(border)
+        object_to_measure = Drafting._process_path(border)
         if object_to_measure.position_at(0) == object_to_measure.position_at(1):
             raise ValueError("Start and end points of border must be different.")
 
@@ -625,8 +650,7 @@ class ExtensionLine(BaseSketchObject):
             # the in-plane right normal (path direction × Z) selects the side. The XY-
             # plane check above guarantees this in-plane component is non-zero.
             path_direction = (
-                object_to_dimension.position_at(1)
-                - object_to_dimension.position_at(0)
+                object_to_dimension.position_at(1) - object_to_dimension.position_at(0)
             ).normalized()
             along_line = offset_vector.normalized().dot(path_direction)
             if abs(along_line) > _OFFSET_ANGULAR_DOT_TOL:
@@ -690,6 +714,7 @@ class ExtensionLine(BaseSketchObject):
             mode=Mode.PRIVATE,
         )
         self.dimension = d_line.dimension  #: length of the dimension
+        self.label_str: str = d_line.label_str
 
         e_line_sketch = Sketch(children=e_lines + d_line.faces())
 

@@ -85,6 +85,10 @@ class TestVTKPolyData(unittest.TestCase):
 
         self.assertEqual(str(context.exception), "Cannot convert an empty shape")
 
+    def test_deprecation(self):
+        with self.assertWarns(DeprecationWarning):
+            to_vtk_poly_data(self.object_under_test)
+
 
 if __name__ == "__main__":
     unittest.main()

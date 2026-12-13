@@ -31,7 +31,7 @@ import copy
 import unittest
 
 import numpy as np
-from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+from nanocct.gp import gp_Ax1, gp_Dir, gp_Pnt
 from build123d.geometry import Axis, Location, Plane, Vector
 from build123d.topology import Edge, Vertex
 
@@ -146,6 +146,12 @@ class TestAxis(unittest.TestCase):
         self.assertTrue(Axis.X.is_coaxial(Axis((0, 0, 0), (1, 0, 0))))
         self.assertFalse(Axis.X.is_coaxial(Axis((0, 0, 1), (1, 0, 0))))
         self.assertFalse(Axis.X.is_coaxial(Axis((0, 0, 0), (0, 1, 0))))
+        # the same line pointing the other way is coaxial only when allowed
+        opposite = Axis((2, 0, 0), (-1, 0, 0))
+        self.assertFalse(Axis.X.is_coaxial(opposite))
+        self.assertTrue(Axis.X.is_coaxial(opposite, allow_opposite=True))
+        beside = Axis((0, 0, 1), (-1, 0, 0))
+        self.assertFalse(Axis.X.is_coaxial(beside, allow_opposite=True))
 
     def test_axis_is_normal(self):
         self.assertTrue(Axis.X.is_normal(Axis.Y))

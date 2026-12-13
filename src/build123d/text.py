@@ -17,13 +17,13 @@ import platform
 import sys
 from dataclasses import dataclass
 
-from fontTools.ttLib import (  # type: ignore
+from fontTools.ttLib import (  # type: ignore[import-untyped]
     TTFont,
     TTLibError,
     TTLibFileIsCollectionError,
     ttCollection,
 )
-from OCP.Font import (
+from nanocct.Font import (
     Font_FA_Bold,
     Font_FA_BoldItalic,
     Font_FA_Italic,
@@ -31,8 +31,9 @@ from OCP.Font import (
     Font_FontMgr,
     Font_SystemFont,
 )
-from OCP.TCollection import TCollection_AsciiString
-from OCP.collections import Sequence_TCollection_HAsciiString
+from nanocct.TCollection import TCollection_AsciiString
+from nanocct.NCollection import NCollection_Sequence
+from nanocct.TCollection import TCollection_HAsciiString
 
 from build123d.build_enums import FontStyle
 
@@ -63,13 +64,18 @@ class FontInfo:
 
 
 class FontManager:
-    """Wrap OCP Font_FontMgr"""
+    """Wrap OCCT Font_FontMgr"""
 
     bundled_path = "data/fonts"
+    # Relief SingleLine, by the Relief SingleLine Project Authors (OFL 1.1),
+    # rebuilt from its source without the conventions its TrueType export
+    # needs: every stroke is one open or closed path of cubic curves with
+    # true corners and exactly smooth joints, which the kernel offsets and
+    # fuses cleanly. tools/clean_singleline_font.py makes it.
     bundled_fonts = [
         (
-            "Relief SingleLine CAD",
-            "reliefsingleline/ReliefSingleLineCAD-Regular.ttf",
+            "Relief SingleLine Clean",
+            "reliefsinglelineclean/ReliefSingleLineClean-Regular.otf",
             True,
         )
     ]
@@ -77,7 +83,7 @@ class FontManager:
     def __init__(self):
         """Initialize FontManager
 
-        Bundled fonts are added to global OCP instance if they haven't already
+        Bundled fonts are added to global OCCT instance if they haven't already
         """
         # Should clarify if this is necessary
         if sys.platform.startswith("linux"):
@@ -86,10 +92,10 @@ class FontManager:
 
         self.manager = Font_FontMgr.GetInstance_s()
 
-        # Check if OCP manager is already initialized. "singleline" alias is canary
-        aliases = Sequence_TCollection_HAsciiString()
+        # Check if OCCT manager is already initialized. "singleline" alias is canary
+        aliases = NCollection_Sequence[TCollection_HAsciiString]()
         self.manager.GetAllAliases(aliases)
-        aliases = [aliases.Value(i).ToCString() for i in range(1, aliases.Length() + 1)]
+        aliases = [alias.ToCString() for alias in aliases]
 
         if "singleline" not in aliases:
             if platform.system() == "Windows":  # pragma: no cover
@@ -105,7 +111,7 @@ class FontManager:
 
             self.manager.AddFontAlias(
                 TCollection_AsciiString("singleline"),
-                TCollection_AsciiString("Relief SingleLine CAD"),
+                TCollection_AsciiString("Relief SingleLine Clean"),
             )
 
     def available_fonts(self) -> list[FontInfo]:
@@ -135,7 +141,10 @@ class FontManager:
 
     def find_font(self, name: str, style: FontStyle) -> Font_SystemFont:
         """Find font in FontManager library by name and style"""
-        return self.manager.FindFont(TCollection_AsciiString(name), FONT_ASPECT[style])
+        font, _ = self.manager.FindFont(
+            TCollection_AsciiString(name), FONT_ASPECT[style]
+        )
+        return font
 
     def register_font(
         self, path: str, override: bool = False, single_stroke: bool = False
@@ -154,9 +163,12 @@ class FontManager:
                     fonts = ttCollection.TTCollection(path)
 
             # FontTools may defer parsing tables until they are accessed, so
-            # extract every face before registering any of them.
+            # extract every face before registering any of them. A font's
+            # position in its file is what selects it when the text is drawn.
             system_fonts = [
-                face for font in fonts for face in self._get_font_faces(font, path)
+                face
+                for face_index, font in enumerate(fonts)
+                for face in self._get_font_faces(font, path, face_index)
             ]
         except TTLibError as err:
             logger.warning("Failed to load font file '%s': %s", path, err)
@@ -223,11 +235,18 @@ class FontManager:
                 self.register_folder(path)
 
     def _get_font_faces(
-        self, ft_font: TTFont, path: str
+        self, ft_font: TTFont, path: str, face_index: int = 0
     ) -> list[Font_SystemFont]:  # pragma: no cover
-        """Extract font info from font files and return list of font object."""
+        """Extract font info from font files and return list of font object.
 
-        family, sub, preferred = "", "", ""
+        Args:
+            ft_font (TTFont): one font of the file
+            path (str): the font file
+            face_index (int, optional): position of the font within a font
+                collection. Defaults to 0.
+        """
+
+        family, sub, preferred, preferred_sub = "", "", "", ""
         for record in ft_font["name"].names:
             try:
                 value = record.toUnicode()
@@ -240,28 +259,38 @@ class FontManager:
                 sub = value
             elif record.nameID == 16 and preferred == "":
                 preferred = value
+            elif record.nameID == 17 and preferred_sub == "":
+                preferred_sub = value
 
-        family = preferred if preferred != "" else family
+        # A font of a large family names itself twice: once to fit four styles
+        # ("Avenir Black", "Regular") and once in full ("Avenir", "Black"). The
+        # full family goes with the full style, or every weight is "Avenir"
+        if preferred != "":
+            family = preferred
+            sub = preferred_sub if preferred_sub != "" else sub
 
+        # The font as it stands, then each named instance of a variable font.
+        # Instances are numbered from 1, in the order the font lists them; an
+        # instance is named by the first readable record of its name, as the
+        # family and subfamily are.
+        styles = [(0, sub)]
         if "fvar" in ft_font:
-            sub_ids = [i.subfamilyNameID for i in ft_font["fvar"].instances]
-            subfamilies = []
-            for record in ft_font["name"].names:
-                if record.nameID in sub_ids:
+            for instance, definition in enumerate(ft_font["fvar"].instances, start=1):
+                for record in ft_font["name"].names:
+                    if record.nameID != definition.subfamilyNameID:
+                        continue
                     try:
-                        subfamilies.append(record.toUnicode())
+                        styles.append((instance, record.toUnicode()))
                     except UnicodeDecodeError:
                         continue
-
-        else:
-            subfamilies = [sub]
+                    break
 
         # Replicate OCCT font aspect substitution rules, but make them correct
         # - OCCT treats "Oblique" as "Italic", which seems fine
         # - OCCT treats "Book" as "Regular", which is wrong
         aspects = ["Regular", "Bold", "Italic", "Oblique"]
         fonts: list[Font_SystemFont] = []
-        for i, subfamily in enumerate(subfamilies):
+        for instance, subfamily in styles:
             labels = subfamily.split()
             matches = {aspect for aspect in aspects if aspect in labels}
 
@@ -289,7 +318,10 @@ class FontManager:
             font_name = font_name.strip()
 
             ocp_font = Font_SystemFont(TCollection_AsciiString(font_name))
-            ocp_font.SetFontPath(aspect, TCollection_AsciiString(path), i << 16)
+            # FreeType takes the font in the low 16 bits and the instance above
+            ocp_font.SetFontPath(
+                aspect, TCollection_AsciiString(path), face_index | (instance << 16)
+            )
             try:
                 # Some fonts have bad unicode characters in their name and I couldn't
                 # figure out how to fix them. Skipping these fonts for now

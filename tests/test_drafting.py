@@ -48,6 +48,7 @@ from build123d import (
     Mode,
     NumberDisplay,
     Polyline,
+    Pos,
     RadiusArc,
     Rectangle,
     Sketch,
@@ -62,11 +63,12 @@ from build123d.drafting import (
     ArrowHead,
     DimensionLine,
     Draft,
+    Drafting,
     ExtensionLine,
     TechnicalDrawing,
 )
 
-metric = Draft(
+metric = Drafting(
     font_size=3.0,
     font="Arial",
     font_style=FontStyle.REGULAR,
@@ -80,7 +82,7 @@ metric = Draft(
     fractional_precision=64,
     extension_gap=2.0,
 )
-imperial = Draft(
+imperial = Drafting(
     font_size=5.0,
     font="Arial",
     font_style=FontStyle.REGULAR,
@@ -108,19 +110,28 @@ def create_test_sketch() -> tuple[Sketch, Sketch, Sketch]:
 
 
 class TestClassInstantiation(unittest.TestCase):
-    """Test Draft class instantiation"""
+    """Test Drafting class instantiation"""
 
     def test_draft_instantiation(self):
         """Parameter parsing"""
         with self.assertRaises(ValueError):
-            Draft(fractional_precision=37)
+            Drafting(fractional_precision=37)
+
+    def test_draft_is_deprecated(self):
+        """Draft still works, as a Drafting, but warns."""
+        with self.assertWarnsRegex(DeprecationWarning, "use Drafting"):
+            old = Draft(font_size=3.0, decimal_precision=1)
+        self.assertIsInstance(old, Drafting)
+        self.assertEqual(old.font_size, 3.0)
+        d_line = DimensionLine([(0, 0), (0, 100)], old)
+        self.assertEqual(d_line.dimension, 100)
 
 
 class TestDraftFunctionality(unittest.TestCase):
     """Test core drafting functionality"""
 
     def test_number_with_units(self):
-        metric_drawing = Draft(decimal_precision=2)
+        metric_drawing = Drafting(decimal_precision=2)
         self.assertEqual(metric_drawing._number_with_units(3.141), "3.14mm")
         self.assertEqual(metric_drawing._number_with_units(3.149), "3.15mm")
         self.assertEqual(metric_drawing._number_with_units(0), "0.00mm")
@@ -131,12 +142,12 @@ class TestDraftFunctionality(unittest.TestCase):
             metric_drawing._number_with_units(3.14, tolerance=(0.01, 0)),
             "3.14 +0.01 -0.00mm",
         )
-        whole_number_drawing = Draft(decimal_precision=-1)
+        whole_number_drawing = Drafting(decimal_precision=-1)
         self.assertEqual(whole_number_drawing._number_with_units(314.1), "310mm")
 
-        imperial_drawing = Draft(unit=Unit.IN)
+        imperial_drawing = Drafting(unit=Unit.IN)
         self.assertEqual(imperial_drawing._number_with_units((5 / 8) * IN), '0.62"')
-        imperial_fractional_drawing = Draft(
+        imperial_fractional_drawing = Drafting(
             unit=Unit.IN, number_display=NumberDisplay.FRACTION, fractional_precision=64
         )
         self.assertEqual(
@@ -150,8 +161,18 @@ class TestDraftFunctionality(unittest.TestCase):
             imperial_fractional_drawing._number_with_units(math.pi * IN), '3 1/8"'
         )
 
+    def test_number_with_units_whole_fraction(self):
+        drawing = Draft(
+            unit=Unit.IN, number_display=NumberDisplay.FRACTION, fractional_precision=64
+        )
+        self.assertEqual(drawing._number_with_units(18 * IN), '18"')
+        self.assertEqual(drawing._number_with_units(17.999 * IN), '18"')
+        self.assertEqual(drawing._number_with_units(0.999 * IN), '1"')
+        self.assertEqual(drawing._number_with_units(0.001 * IN), '0"')
+        self.assertEqual(drawing._number_with_units(0), '0"')
+
     def test_label_to_str(self):
-        metric_drawing = Draft(decimal_precision=0)
+        metric_drawing = Drafting(decimal_precision=0)
         line = Edge.make_line((0, 0, 0), (100, 0, 0))
         with self.assertRaises(ValueError):
             metric_drawing._label_to_str(
@@ -194,6 +215,7 @@ class DimensionLineTestCase(unittest.TestCase):
         bbox = d_line.bounding_box()
         self.assertAlmostEqual(bbox.max.X, 100, 5)
         self.assertAlmostEqual(d_line.dimension, 100, 5)
+        self.assertEqual(d_line.label_str, "100.00mm")
         self.assertEqual(len(d_line.faces()), 10)
 
     def test_three_points(self):
@@ -216,9 +238,15 @@ class DimensionLineTestCase(unittest.TestCase):
 
     def test_label(self):
         d_line = DimensionLine([(0, 0, 0), (100, 0, 0)], label="Test", draft=metric)
+        self.assertEqual(d_line.label_str, "Test")
         bbox = d_line.bounding_box()
         self.assertAlmostEqual(bbox.max.X, 100, 5)
         self.assertEqual(len(d_line.faces()), 6)
+
+    def test_label_with_tolerance(self):
+        d_line = DimensionLine([(0, 0), (30, 0)], draft=metric, tolerance=(0.1, 0.2))
+        self.assertEqual(d_line.label_str, "30.00 +0.10 -0.20mm")
+        self.assertAlmostEqual(d_line.dimension, 30)
 
     def test_face(self):
         with self.assertRaises(ValueError):
@@ -261,12 +289,33 @@ class DimensionLineTestCase(unittest.TestCase):
         self.assertAlmostEqual(d_line.dimension, 5, 5)
         self.assertEqual(len(d_line.faces()), 7)
 
+    def test_label_placement(self):
+        path = [(0, 0, 0), (100, 0, 0)]
+        # A sketch over the middle of the path moves the label beyond its end
+        in_the_way = Pos(50, 0) * Rectangle(40, 10)
+        d_line = DimensionLine(path, draft=metric, sketch=in_the_way)
+        self.assertGreater(d_line.bounding_box().max.X, 100 + metric.arrow_length)
+
+        # With nowhere clear of the sketch the label goes where it overlaps least:
+        # in the middle when all places are covered, else where it is partly clear
+        d_line = DimensionLine(path, draft=metric, sketch=Rectangle(1000, 1000))
+        self.assertAlmostEqual(d_line.bounding_box().max.X, 100, 5)
+        partly_clear_beyond_end = Pos(-30, 0) * Rectangle(360, 10)
+        d_line = DimensionLine(path, draft=metric, sketch=partly_clear_beyond_end)
+        self.assertGreater(d_line.bounding_box().max.X, 100 + metric.arrow_length)
+
+        # A label that does not fit goes beside the only arrow drawn
+        d_line = DimensionLine(
+            [(0, 0, 0), (5, 0, 0)], draft=metric, arrows=(True, False)
+        )
+        self.assertAlmostEqual(d_line.bounding_box().max.X, 0, 5)
+
     def test_no_arrows(self):
         with self.assertRaises(ValueError):
             DimensionLine([(0, 0, 0), (5, 0, 0)], draft=metric, arrows=(False, False))
 
     def test_vertical(self):
-        d_line = DimensionLine([(0, 0), (0, 100)], Draft())
+        d_line = DimensionLine([(0, 0), (0, 100)], Drafting())
         bbox = d_line.bounding_box()
         self.assertAlmostEqual(bbox.size.Y, 100, 5)  # numbers within
 
@@ -313,6 +362,17 @@ class DimensionLineTestCase(unittest.TestCase):
 
 
 class ExtensionLineTestCase(unittest.TestCase):
+    def test_custom_numeric_label(self):
+        e_line = ExtensionLine([(0, 0), (30, 0)], offset=10, draft=metric, label="99")
+        self.assertEqual(e_line.label_str, "99")
+        self.assertAlmostEqual(e_line.dimension, 30)
+
+    def test_curved_label_uses_border_length(self):
+        border = Edge.make_circle(100, start_angle=0, end_angle=90)
+        e_line = ExtensionLine(border, offset=10, draft=metric)
+        self.assertEqual(e_line.label_str, "157.08mm")
+        self.assertNotAlmostEqual(e_line.dimension, border.length)
+
     def test_min_x(self):
         shape, outer, inner = create_test_sketch()
         e_line = ExtensionLine(
@@ -369,6 +429,7 @@ class ExtensionLineTestCase(unittest.TestCase):
             ext.center(CenterOf.BOUNDING_BOX).Y,
         )
         self.assertEqual(ext.dimension, 100)
+        self.assertEqual(ext.label_str, "100.00mm")
 
     def test_vertical_projection_with_dim_inside_shape(self):
         diagonal_line = Edge.make_line((100, 100), (200, 200))
