@@ -495,6 +495,8 @@ See also
 * :ref:`tutorial_beyond_extrude` introduces ``sweep`` beside ``revolve``
   and ``loft``, and :ref:`tutorial_spiral_ramp` builds a part round a sweep
   along a helix.
+* :ref:`motion_interference` sweeps a part, in place of a sketch, to find
+  the space it passes through as it moves.
 * :func:`~operations_generic.sweep`,
   :class:`~build_enums.SweepFrame` and :class:`~build_enums.Transition` in
   the reference.

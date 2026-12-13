@@ -29,6 +29,7 @@ license:
 
 import copy as copy_module
 import logging
+from contextlib import nullcontext
 from collections.abc import Iterable
 from math import radians, tan
 from typing import Any, TypeAlias, cast
@@ -80,6 +81,7 @@ from build123d.topology import (
     ShapeList,
     Shell,
     Sketch,
+    SkipClean,
     Solid,
     Vertex,
     Wire,
@@ -1453,8 +1455,14 @@ def sweep(
     of ``normal``, ``binormal``, ``support`` and ``guide``; only one of the
     four may be given. Everything after ``path`` is given by keyword.
 
+    A 3D section, a Solid or a Part, is swept as a solid: it is carried by the
+    frame of the path and the result is the profile it presents along the path,
+    swept, and capped by the solid at each end. See :meth:`Solid.sweep` for what
+    can be swept this way. Only sections, path, clean and mode apply to it.
+
     Args:
-        sections (Compound |  Edge |  Wire |  Face |  Solid): cross sections to sweep into object
+        sections (Compound |  Edge |  Wire |  Face |  Solid): cross sections to sweep
+            into object, or solids positioned where the sweep starts
         path (Curve |  Edge |  Wire, optional): path to follow.
             Defaults to context pending_edges.
         multisection (bool, optional): sweep multiple on path. Defaults to False.
@@ -1487,6 +1495,8 @@ def sweep(
             given, or one is given with a frame it can't be combined with
         ValueError: the path doesn't lie on support
         TypeError: binormal is an Edge or Wire, which guide now takes
+        ValueError: an option that shapes the sweep of a cross section given with
+            a 3D section
     """
     # pylint: disable=too-many-arguments
     if is_frenet is not None:
@@ -1544,9 +1554,12 @@ def sweep(
 
     edge_list: list[Edge] = []
     face_list: list[Face] = []
+    solid_list: list[Solid] = []
     for sec in section_list:
         if isinstance(sec, (Curve, Wire, Edge)):
             edge_list.extend(sec.edges())
+        elif sec.solids():
+            solid_list.extend(sec.solids())
         else:
             face_list.extend(sec.faces())
 
@@ -1561,6 +1574,17 @@ def sweep(
 
     # sweep to create solids
     new_solids = []
+    swept_solids: list[Solid] = []
+    if solid_list:
+        if multisection:
+            raise ValueError("multisection doesn't apply when sweeping a Solid")
+        # The sweep of a solid cleans its own result, and leaves alone one
+        # that cleaning would spoil, so these are not cleaned again below
+        with SkipClean() if SkipClean.clean and not clean else nullcontext():
+            swept_solids = [
+                Solid.sweep(solid, path_wire, transition=transition, **orientation)
+                for solid in solid_list
+            ]
     if face_list:
         if multisection:
             sections = [face.outer_wire() for face in face_list]
@@ -1586,6 +1610,7 @@ def sweep(
         new_solids = [solid.clean() for solid in new_solids]
         new_shells = [shell.clean() for shell in new_shells]
         new_faces = [face for shell in new_shells for face in shell.faces()]
+    new_solids = swept_solids + new_solids
 
     if context is not None:
         context._add_to_context(*(new_solids + new_faces), clean=clean, mode=mode)

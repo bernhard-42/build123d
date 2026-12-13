@@ -432,6 +432,55 @@ class TestWire(unittest.TestCase):
         self.assertAlmostEqual(w.tangent_at(0), (0, 1, 0), 6)
         self.assertAlmostEqual(w.tangent_at(1), (1, 0, 0), 6)
 
+    def test_corners(self):
+        def at(wire):
+            return sorted(tuple(round(v, 6) + 0.0 for v in c) for c in wire.corners())
+
+        arc = Edge.make_three_point_arc((0, 8, 0), (4, 4, 0), (0, 0, 0))
+        pointed = Edge.make_spline([(0, 0), (6, 3), (10, 0), (6, -3), (0, 0)])
+        slot = Wire(
+            [
+                Edge.make_line((0, 0, 0), (10, 0, 0)),
+                Edge.make_three_point_arc((10, 0, 0), (14, 4, 0), (10, 8, 0)),
+                Edge.make_line((10, 8, 0), (0, 8, 0)),
+                Edge.make_three_point_arc((0, 8, 0), (-4, 4, 0), (0, 0, 0)),
+            ]
+        )
+        cases = {
+            # an end of an open wire is not a corner
+            "an L": (Polyline((0, 0), (10, 0), (10, 8)), [(10, 0, 0)]),
+            "doubling back": (Polyline((0, 0), (10, 0), (4, 0)), [(10, 0, 0)]),
+            "straight on": (Polyline((0, 0), (5, 0), (10, 0)), []),
+            # a closed wire has a corner where it starts too
+            "a rectangle": (
+                Polyline((0, 0), (12, 0), (12, 8), (0, 8), close=True),
+                [(0, 0, 0), (0, 8, 0), (12, 0, 0), (12, 8, 0)],
+            ),
+            # two edges that meet twice
+            "a D": (
+                Wire([Edge.make_line((0, 0), (0, 8)), arc]),
+                [(0, 0, 0), (0, 8, 0)],
+            ),
+            "tangent joins only": (slot, []),
+            "a circle": (Wire([Edge.make_circle(3)]), []),
+            "one edge closing at a point": (Wire([pointed]), [(0, 0, 0)]),
+            "nothing": (Wire(), []),
+        }
+        for name, (shape, expected) in cases.items():
+            wire = Wire(shape.edges()) if shape else shape
+            with self.subTest(wire=name):
+                self.assertEqual(at(wire), [tuple(map(float, e)) for e in expected])
+            if wire:
+                with self.subTest(wire=name, reversed=True):
+                    turned = Wire(TopoDS.Wire(wire.wrapped.Reversed()))
+                    self.assertEqual(at(turned), at(wire))
+
+        # they are the wire's own vertices, so they can be filleted
+        rectangle = Wire(Polyline((0, 0), (12, 0), (12, 8), (0, 8), close=True).edges())
+        rounded = rectangle.fillet_2d(1, rectangle.corners())
+        self.assertEqual(len(rounded.corners()), 0)
+        self.assertAlmostEqual(rounded.length, 40 - 8 + 2 * math.pi, 5)
+
     def test_order_edges(self):
         w1 = Wire(
             [

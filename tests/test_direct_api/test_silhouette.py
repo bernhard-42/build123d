@@ -45,6 +45,7 @@ from build123d.topology.silhouette import (
     Viewer,
     contour_edges,
     front_facing,
+    front_facing_fragments,
     silhouette_on_plane,
     split_by_silhouette,
     visible_curves,
@@ -344,6 +345,21 @@ class TestFrontFacing(unittest.TestCase):
     def test_edge_on_faces_are_not_front_facing(self):
         faces = Box(10, 10, 10).faces()
         front = front_facing(faces, Viewer.along((0, 0, -1)))
+        self.assertEqual(len(front), 1)
+        self.assertAlmostEqual(front[0].center().Z, 5, 5)
+
+    def test_fragment_judged_where_it_faces_the_view(self):
+        """Seen from a degree off its equator, each half of a sphere has its
+        interior point beside the silhouette, where it looks neither way"""
+        viewer = Viewer.along((0, 1, 0.02))
+        split, _ = split_by_silhouette(Sphere(10), viewer)
+        front = front_facing_fragments(split.faces(), viewer)
+        self.assertEqual(len(front), 1)
+        self.assertAlmostEqual(front[0].area, 2 * pi * 10**2, delta=0.01)
+        self.assertLess(front[0].bounding_box().center().Y, -4)
+        # flat faces and faces edge on are judged as before
+        faces = Box(10, 10, 10).faces()
+        front = front_facing_fragments(faces, Viewer.along((0, 0, -1)))
         self.assertEqual(len(front), 1)
         self.assertAlmostEqual(front[0].center().Z, 5, 5)
 

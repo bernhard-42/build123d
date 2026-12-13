@@ -4914,6 +4914,37 @@ class Wire(Mixin1D[TopoDS_Wire]):
             all_edges.Next()
         return self._select(edge_list, select)
 
+    def corners(self) -> ShapeList[Vertex]:
+        """The vertices at which this Wire has a corner
+
+        Two edges meet at a corner where they do not share a tangent: the wire
+        turns there, or doubles back on itself. A vertex where the edges join
+        tangentially is not a corner, nor is an end of an open wire.
+
+        Example:
+            >>> rounded = wire.fillet_2d(1, wire.corners())
+
+        Returns:
+            ShapeList[Vertex]: the vertices of this Wire that are corners
+        """
+        # The direction each edge sets off in from each of its ends. Where two
+        # of them leave a vertex in opposite directions the wire runs straight
+        # through it, whichever way and in whatever order its edges are held.
+        leaving: dict[Vertex, list[Vector]] = {}
+        for edge in self.edges():
+            first = Vertex(TopExp.FirstVertex_s(edge.wrapped, True))
+            last = Vertex(TopExp.LastVertex_s(edge.wrapped, True))
+            leaving.setdefault(first, []).append(edge % 0)
+            leaving.setdefault(last, []).append(-(edge % 1))
+
+        def turns(vertex: Vertex) -> bool:
+            ways = leaving.get(vertex, [])
+            return len(ways) == 2 and (
+                ways[0].dot(ways[1]) > 0 or ways[0].cross(ways[1]).length > TOLERANCE
+            )
+
+        return self.vertices().filter_by(turns)
+
     def fillet_2d(self, radius: float, vertices: Iterable[Vertex]) -> Wire:
         """fillet_2d
 
