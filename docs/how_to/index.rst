@@ -30,6 +30,7 @@ the reasoning behind how build123d works see the
     projection/index.rst
     offsetting_faces.rst
     sweeping.rst
+    motion_interference.rst
     assemblies.rst
     joints.rst
     packing.rst
