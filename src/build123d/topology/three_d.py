@@ -93,6 +93,7 @@ from nanocct.ChFiDS import ChFiDS_ErrorStatus
 from nanocct.GeomAbs import GeomAbs_Intersection, GeomAbs_JoinType
 from nanocct.gp import gp_Pln, gp_Pnt, gp_Vec
 from nanocct.GProp import GProp_GProps
+from nanocct.ShapeAnalysis import ShapeAnalysis_ShapeTolerance
 from nanocct.ShapeFix import ShapeFix_Solid
 from nanocct.Standard import Standard_Failure, Standard_TypeMismatch
 from nanocct.StdFail import StdFail_NotDone
@@ -444,6 +445,16 @@ class Mixin3D(Shape[TOPODS]):
         try:
             new_shape = self._make_3d_result(fillet_builder.Shape())
             if not new_shape.is_valid:
+                raise Standard_Failure
+            # OCCT can return a fillet that passes its validity check although it
+            # closed a gap by giving one vertex a tolerance about as large as the
+            # fillet itself. Later operations on such a solid can crash or hang
+            # the kernel (issue #1621), so it is treated as a failed fillet.
+            # The 1 asks for the largest tolerance of the vertices.
+            analysis = ShapeAnalysis_ShapeTolerance()
+            largest_out = analysis.Tolerance(new_shape.wrapped, 1, ta.TopAbs_VERTEX)
+            largest_in = analysis.Tolerance(self.wrapped, 1, ta.TopAbs_VERTEX)
+            if largest_out > max(radius / 10, 10 * largest_in):
                 raise Standard_Failure
         except Standard_Failure as err:
             details = ""
