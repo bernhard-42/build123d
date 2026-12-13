@@ -796,7 +796,7 @@ class Axis(metaclass=AxisMeta):
             if not (hasattr(edge, "wrapped") and isinstance(edge.wrapped, TopoDS_Edge)):
                 raise ValueError(f"Invalid edge argument: {edge}")
 
-            topods_edge: TopoDS_Edge = edge.wrapped  # type: ignore[annotation-unchecked]
+            topods_edge: TopoDS_Edge = edge.wrapped
             curve, param_min, _ = BRep_Tool.Curve_s(topods_edge)
             origin_pnt = gp_Pnt()
             tangent_vec = gp_Vec()
@@ -1757,7 +1757,7 @@ class Color:
         hues = np.linspace(
             starting_hue, starting_hue + 1.0, color_count, endpoint=False
         )
-        colors = [
+        colors: list[Color] = [
             cls(*colorsys.hls_to_rgb(h % 1.0, 0.55, 0.9), a)
             for h, a in zip(hues, alphas)
         ]

@@ -253,8 +253,8 @@ class BuildSheet(Builder[Shell]):
         """
         if (
             source is None
-            and isinstance(build_product, BaseObject)
             and build_product._dim == 2
+            and isinstance(build_product, BaseObject)
             and mode != Mode.SUBTRACT
         ):
             raise ValueError(

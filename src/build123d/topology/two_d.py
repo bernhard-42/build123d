@@ -296,8 +296,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
         except (
             TypeError,
             ValueError,
-            RuntimeError,
-            Standard_ConstructionError,
+            RuntimeError,  # includes kernel failures
         ) as exc:
             raise ValueError(
                 "Unable to sew faces into a single connected Shell - faces must "
@@ -1979,12 +1978,7 @@ class Face(Mixin2D[TopoDS_Face]):
         try:
             patch.Build()
             result = cls(TopoDS.Face(patch.Shape()))
-        except (
-            Standard_Failure,
-            StdFail_NotDone,
-            Standard_NoSuchObject,
-            Standard_ConstructionError,
-        ) as err:
+        except Standard_Failure as err:
             raise RuntimeError(
                 "Error building non-planar face with provided constraints"
             ) from err

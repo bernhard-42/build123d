@@ -54,7 +54,6 @@ from nanocct.NCollection import NCollection_List
 from nanocct.TopoDS import TopoDS_Shape
 from nanocct.gp import gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
 from nanocct.Standard import Standard_Failure
-from nanocct.StdFail import StdFail_NotDone
 from nanocct.TopAbs import TopAbs_EDGE
 from nanocct.TopExp import TopExp_Explorer
 from nanocct.TopoDS import (
@@ -696,7 +695,7 @@ def curve_shadow(edge: Edge, plane: Plane, direction: Vector) -> list[Edge]:
     )
     try:
         shadow = Edge(BRepBuilderAPI_MakeEdge(shadow_curve, first, last).Edge())
-    except (Standard_Failure, StdFail_NotDone):
+    except Standard_Failure:
         return []  # the curve collapsed to a point
     if shadow.length < TOLERANCE:
         return []

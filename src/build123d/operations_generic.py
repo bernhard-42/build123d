@@ -33,8 +33,6 @@ from collections.abc import Iterable
 from math import radians, tan
 from typing import Any, TypeAlias, cast
 
-from nanocct.Standard import Standard_ConstructionError, Standard_Failure
-from nanocct.StdFail import StdFail_NotDone
 from typing_extensions import deprecated
 
 from build123d.build_common import (
@@ -840,12 +838,7 @@ def offset(
                     )
                 else:
                     inner_wires.append(offset_wire)
-            except (
-                RuntimeError,
-                Standard_Failure,
-                Standard_ConstructionError,
-                StdFail_NotDone,
-            ):
+            except RuntimeError:  # includes every kernel failure
                 pass
 
         # inner wires may go beyond the outer wire so subtract faces
@@ -1519,7 +1512,7 @@ def sweep(
         ):
             raise ValueError("path must be provided")
         path_wire = Wire(context.pending_edges)
-        context.pending_edges = []
+        context.pending_edges = ShapeList()
     else:
         if isinstance(path, Shape) and path.is_empty:
             raise ValueError("Cannot sweep along an empty path")

@@ -722,7 +722,7 @@ class Mixin3D(Shape[TOPODS]):
                     # raise fillet_exception
                     raise Standard_Failure
             # except fillet_exception:
-            except (Standard_Failure, StdFail_NotDone):
+            except Standard_Failure:
                 return __max_fillet(window_min, window_mid, current_iteration + 1)
 
             # These numbers work, are they close enough? - if not try larger window
@@ -1492,7 +1492,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
                 solids = [
                     Solid.loft([p, t]) for p, t in zip(profile_wires, taper_wires)
                 ]
-            except (RuntimeError, Standard_Failure) as err:
+            except RuntimeError as err:  # includes kernel failures
                 raise RuntimeError(
                     f"Tapered extrusion of {taper} degrees over {direction.length} "
                     "could not be built. The taper may collapse the profile - "

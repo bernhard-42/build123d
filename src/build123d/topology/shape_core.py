@@ -117,7 +117,6 @@ from nanocct.gp import (
     gp_Trsf,
     gp_TrsfForm,
     gp_Vec,
-    gp_XYZ,
 )
 from nanocct.GProp import GProp_GProps
 from nanocct.ShapeAnalysis import ShapeAnalysis_Curve, ShapeAnalysis_Shell
@@ -2698,7 +2697,6 @@ class Shape(NodeMixin, Generic[TOPODS]):
             # Note: BRepPrimAPI_MakeHalfSpace takes either a TopoDS_Shell or TopoDS_Face but the
             # mypy expects only a TopoDS_Shell here
             half_space_maker = BRepPrimAPI_MakeHalfSpace(trim_tool, ref_point.to_pnt())
-            # type: ignore
             tool_solid = half_space_maker.Solid()
 
         tops: list[TopoDS_Shape] = []
@@ -3855,9 +3853,7 @@ class ShapeList(list[T]):
     def __eq__(self, other: object) -> bool:
         """ShapeLists equality operator =="""
         return (
-            set(self) == set(other)
-            if isinstance(other, ShapeList)
-            else NotImplemented  # type: ignore
+            set(self) == set(other) if isinstance(other, ShapeList) else NotImplemented
         )
 
     @overload
@@ -4068,12 +4064,9 @@ class ShapeList(list[T]):
                 if isinstance(shape.wrapped, TopoDS_Edge):
                     if shape.location is None:
                         return False
-                    plane_xyz = tcast(
-                        gp_XYZ,
-                        (
-                            tcast(Plane, Location(shape.location).inverse() * plane)
-                        ).z_dir.wrapped.XYZ(),
-                    )
+                    plane_xyz = (
+                        Location(shape.location).inverse() * plane
+                    ).z_dir.wrapped.XYZ()
                     t_edge = tcast(BRep_TEdge, shape.wrapped.TShape())
                     for curve in t_edge.Curves():
                         if curve.IsCurve3D():
@@ -4411,9 +4404,7 @@ class ShapeList(list[T]):
             axis_as_location = sort_by.location.inverse()
             objects = sorted(
                 self,
-                key=lambda o: tcast(
-                    Location, (axis_as_location * Location(o.center()))
-                ).position.Z,
+                key=lambda o: (axis_as_location * Location(o.center())).position.Z,
                 reverse=reverse,
             )
         elif not sort_by:
@@ -4732,9 +4723,7 @@ class Joint(ABC):
                 "A free joint cannot be connected; bind it to a part first"
             )
         relative_location = self.relative_to(other, **kwargs)
-        other.parent.locate(
-            tcast(Location, Joint._frame_of(self.parent) * relative_location)
-        )
+        other.parent.locate(Joint._frame_of(self.parent) * relative_location)
         self.connected_to = other
 
 
@@ -4817,11 +4806,11 @@ class JointDict(dict[str, Joint]):
         super().__delitem__(label)
         joint._reparent(None)
 
-    def __ior__(self, other):  # type: ignore[override, misc]
+    def __ior__(self, other):  # type: ignore[misc]
         self.update(other)
         return self
 
-    def update(self, other=(), /, **kwargs) -> None:  # type: ignore[override]
+    def update(self, other=(), /, **kwargs) -> None:
         """Attach joints from a mapping of label to joint, an iterable of
         (label, joint) pairs, or an iterable of labelled joints
 
@@ -4840,9 +4829,7 @@ class JointDict(dict[str, Joint]):
         for label, joint in dict(items, **kwargs).items():
             self[label] = joint
 
-    def setdefault(  # type: ignore[override]
-        self, label: str, default: Joint | None = None
-    ) -> Joint:
+    def setdefault(self, label: str, default: Joint | None = None) -> Joint:
         if label not in self:
             if default is None:
                 raise TypeError("a Joint is required")

@@ -60,7 +60,7 @@ def _get_builder_context():
 
 
 @overload
-def _localize(point: VectorLike, /) -> Vector: ...  # type: ignore[overload-overlap]
+def _localize(point: VectorLike, /) -> Vector: ...
 
 
 @overload

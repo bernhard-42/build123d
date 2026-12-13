@@ -31,7 +31,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from math import copysign, cos, degrees, pi, radians, sin, tan
 from os import PathLike
-from typing import cast
 
 import trianglesolver
 from typing_extensions import deprecated
@@ -502,7 +501,7 @@ class SlotCenterToCenter(BaseSketchObject):
                 ).offset_2d(height / 2)
             )
         else:
-            face = cast(Face, Circle(height / 2, mode=mode).face())
+            face = Circle(height / 2, mode=mode).face()
 
         super().__init__(face, rotation, None, mode)
 
@@ -549,7 +548,7 @@ class SlotOverall(BaseSketchObject):
                 ).offset_2d(height / 2)
             )
         else:
-            face = cast(Face, Circle(width / 2, mode=mode).face())
+            face = Circle(width / 2, mode=mode).face()
 
         super().__init__(face, rotation, align, mode)
 

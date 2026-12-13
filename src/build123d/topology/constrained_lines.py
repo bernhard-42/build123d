@@ -32,7 +32,6 @@ from __future__ import annotations
 from math import atan2, cos, isnan, sin, pi
 from collections.abc import Sequence
 from typing import overload, TYPE_CHECKING, Callable, TypeVar
-from typing import cast as tcast
 
 from nanocct.BRepAdaptor import BRepAdaptor_Curve
 from nanocct.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeVertex
@@ -857,7 +856,7 @@ def _make_tan_on_rad_arcs(
 
         # Project center onto the (trimmed) 2D locus
         proj = Geom2dAPI_ProjectPointOnCurve(center2d, h_on2d)
-        u_on = tcast(float, proj.Parameter(1))
+        u_on = proj.Parameter(1)
 
         # Respect the trimmed interval (handles periodic curves too)
         if not _param_in_trim(u_on, on_first, on_last, h_on2d):

@@ -1025,7 +1025,7 @@ class Mixin1D(Shape[TOPODS]):
                     if doubled:
                         raise ValueError("Edges lying on one another are fused")
                     sum_shape = _joined_wire(summand_edges, [], brought)
-                except (ValueError, RuntimeError, Standard_ConstructionError):
+                except (ValueError, RuntimeError):  # includes kernel failures
                     # pylint: disable=[no-member]
                     sum_shape = summands.first.fuse(*summands[1:])
                     if sum_shape._history is not None:
@@ -1037,7 +1037,7 @@ class Mixin1D(Shape[TOPODS]):
                 sum_shape = _joined_wire(
                     self.edges() + ShapeList(summand_edges), [self.wrapped], brought
                 )
-            except (ValueError, RuntimeError, Standard_ConstructionError):
+            except (ValueError, RuntimeError):  # includes kernel failures
                 sum_shape = self.fuse(*summands)
 
         if SkipClean.clean:
@@ -1045,7 +1045,7 @@ class Mixin1D(Shape[TOPODS]):
 
         # If there is only one Edge, return that, with the record of how it was made
         if len(sum_shape.edges()) == 1:
-            sum_shape = sum_shape.edge()._made_by(sum_shape._history)  # type: ignore
+            sum_shape = sum_shape.edge()._made_by(sum_shape._history)
 
         return sum_shape
 
@@ -3330,7 +3330,7 @@ class Edge(Mixin1D[TopoDS_Edge]):
 
         # Convert an Axis into an edge at least as large as self and Axis start point
         if isinstance(other, Axis):
-            pos = tcast(Vector, other.position)
+            pos = other.position
             self_bbox_w_edge = self.bounding_box().add(Vertex(pos).bounding_box())
             other = Edge.make_line(
                 pos + other.direction * (-1 * self_bbox_w_edge.diagonal),
@@ -5130,10 +5130,7 @@ class Wire(Mixin1D[TopoDS_Wire]):
                 closest_pnt = extrema.Point(i).Value()
                 closest_param = extrema.Point(i).Parameter()
 
-        if (
-            closest_pnt is None
-            or (Vector(tcast(gp_Pnt, closest_pnt)) - target_pnt).length > TOLERANCE
-        ):
+        if closest_pnt is None or (Vector(closest_pnt) - target_pnt).length > TOLERANCE:
             raise RuntimeError("Failed to find point on curve")
 
         return tcast(float, closest_param)

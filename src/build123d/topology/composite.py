@@ -1083,7 +1083,7 @@ class Curve(Compound):
             raise ValueError(f"Expected exactly one wire, found {wire_count}")
         return wires[0]
 
-    def wires(self, select: Select = Select.ALL) -> ShapeList[Wire]:  # type: ignore
+    def wires(self, select: Select = Select.ALL) -> ShapeList[Wire]:
         """A list of wires created from the edges"""
         return Wire.combine(self.edges(select))
 

@@ -1248,7 +1248,7 @@ class LocationList(list[Location]):
         self._check_editable()
         super().reverse()
 
-    def sort(  # type: ignore[override]
+    def sort(
         self, *, key: Callable[[Location], Any] | None = None, reverse: bool = False
     ) -> None:
         self._check_editable()
@@ -1262,7 +1262,7 @@ class LocationList(list[Location]):
         self._check_editable()
         super().__delitem__(index)
 
-    def __iadd__(self, other: Iterable[Location]) -> Self:  # type: ignore[override,misc]
+    def __iadd__(self, other: Iterable[Location]) -> Self:  # type: ignore[override]
         self._check_editable()
         super().__iadd__(other)
         return self
@@ -1336,7 +1336,7 @@ class LocationList(list[Location]):
             return self.moved(other)
         return NotImplemented
 
-    def __imul__(self, other: Any) -> Any:  # type: ignore[override,misc]
+    def __imul__(self, other: Any) -> Any:  # type: ignore[misc]
         """``*=`` composes, through ``__mul__``; it doesn't repeat"""
         return NotImplemented
 

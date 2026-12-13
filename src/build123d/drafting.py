@@ -408,8 +408,10 @@ class DimensionLine(BaseSketchObject):
             sketch = context.sketch
 
         # Create a wire modelling the path of the dimension lines from a variety of input types
-        if isinstance(path, Iterable) and len(path) > 2:
-            raise ValueError("Only two points are allowed for dimension lines")
+        if isinstance(path, Iterable):
+            path = list(path)
+            if len(path) > 2:
+                raise ValueError("Only two points are allowed for dimension lines")
         path_obj = Drafting._process_path(path)  # Edge or Wire
         path_length = path_obj.length
 
@@ -648,8 +650,7 @@ class ExtensionLine(BaseSketchObject):
             # the in-plane right normal (path direction × Z) selects the side. The XY-
             # plane check above guarantees this in-plane component is non-zero.
             path_direction = (
-                object_to_dimension.position_at(1)
-                - object_to_dimension.position_at(0)
+                object_to_dimension.position_at(1) - object_to_dimension.position_at(0)
             ).normalized()
             along_line = offset_vector.normalized().dot(path_direction)
             if abs(along_line) > _OFFSET_ANGULAR_DOT_TOL:
