@@ -432,10 +432,11 @@ class DimensionLine(BaseSketchObject):
         if arrows.count(True) == 0:
             raise ValueError("No output - no arrows selected")
         shaft_length = (path_length - label_length) / 2 - draft.pad_around_text
-        if (
+        arrows_inside = (
             label_length + arrows.count(True) * draft.arrow_length < path_length
             and shaft_length > draft.arrow_length / 2
-        ):
+        )
+        if arrows_inside:
             shaft_pair = [
                 path_obj.trim(0.0, shaft_length / path_length),
                 path_obj.trim(1.0 - shaft_length / path_length, 1.0),
@@ -466,50 +467,41 @@ class DimensionLine(BaseSketchObject):
                     mode=Mode.PRIVATE,
                 )
             )
-        # Calculate the possible locations for the label
+        # Place the label by rule, in the order drafting practice prefers: in
+        # the middle of the path when it fits there, between the arrows or,
+        # with the arrows outside, between their tips. Otherwise beyond the
+        # end of the path, or beyond the start when that is the only arrow.
         overage = shaft_length + draft.pad_around_text + label_length / 2
-        label_u_values = [0.5, -overage / path_length, 1 + overage / path_length]
+        label_u_values = [1 + overage / path_length, -overage / path_length]
+        if not arrows[1]:
+            label_u_values.reverse()
+        if arrows_inside or label_length <= path_length:
+            label_u_values.insert(0, 0.5)
 
-        d_lines = {}
+        # Given a sketch to avoid, take the first place that is clear of it,
+        # or failing that the first of those that overlap it least
+        places = []  # (area of overlap with the sketch, label) of each place tried
         for u_value in label_u_values:
-            select_arrow_shapes = [
+            flip_label = path_obj.tangent_at(u_value).get_angle(Vector(1, 0, 0)) >= 180
+            loc = Drafting._sketch_location(path_obj, u_value, flip_label)
+            placed_label = label_shape.located(loc)
+            overlap = None if sketch is None else placed_label.intersect(sketch)
+            overlap_area = sum(f.area for f in overlap.faces()) if overlap else 0.0
+            places.append((overlap_area, placed_label))
+            if overlap_area == 0.0:
+                break
+
+        d_line = Sketch(
+            [
                 arrow_shape
                 for add_arrow, arrow_shape in zip(arrows, arrow_shapes)
                 if add_arrow
             ]
-            d_line = Sketch(select_arrow_shapes)
-            flip_label = path_obj.tangent_at(u_value).get_angle(Vector(1, 0, 0)) >= 180
-            loc = Drafting._sketch_location(path_obj, u_value, flip_label)
-            placed_label = label_shape.located(loc)
-            self_intersection = cast(
-                Sketch | None, Sketch.intersect(d_line, placed_label)
-            )
-            if not self_intersection:
-                self_intersection_area = 0.0
-            else:
-                self_intersection_area = sum(f.area for f in self_intersection.faces())
-            d_line += placed_label
-            bbox_size = d_line.bounding_box().diagonal
+        )
+        least = min(area for area, _ in places)
+        d_line += next(label for area, label in places if area <= least + TOLERANCE)
 
-            # Minimize size while avoiding intersections
-            if sketch is None:
-                common_area = 0.0
-            else:
-                line_intersection = cast(
-                    Sketch | None, Sketch.intersect(d_line, sketch)
-                )
-                if not line_intersection:
-                    common_area = 0.0
-                else:
-                    common_area = sum(f.area for f in line_intersection.faces())
-            common_area += self_intersection_area
-            score = (d_line.area - 10 * common_area) / bbox_size
-            d_lines[d_line] = score
-
-        # Sort by score to find the best option
-        sorted_d_lines = sorted(d_lines.items(), key=lambda x: x[1])
-
-        super().__init__(obj=sorted_d_lines[-1][0], rotation=0, align=None, mode=mode)
+        super().__init__(obj=d_line, rotation=0, align=None, mode=mode)
 
 
 # Angular tolerance for how close a vector ``offset`` must be to perpendicular
