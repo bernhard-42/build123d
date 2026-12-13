@@ -298,6 +298,8 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
     _color: Color | None
     _material: FinishedMaterial | None
+    # Every class derived from Shape defines center; declared here for type checkers
+    center: Callable[..., Vector]
 
     class _DisplayNode(NodeMixin):
         """Used to create anytree structures from TopoDS_Shapes"""
@@ -3838,24 +3840,24 @@ class ShapeList(list[T]):
 
     # ---- Instance Methods ----
 
-    def __add__(self, other: Shape | Iterable[Shape]) -> ShapeList[T]:  # type: ignore
+    def __add__(self, other: Shape | Iterable[Shape]) -> ShapeList[T]:  # type: ignore[override]
         """Return a new ShapeList that includes other"""
         if isinstance(other, (Vector, Shape)):
             return ShapeList(tcast(list[T], list(self) + [other]))
         if isinstance(other, Iterable) and all(
             isinstance(o, (Shape, Vector)) for o in other
         ):
-            return ShapeList(list(self) + list(other))
+            return ShapeList(tcast(list[T], list(self) + list(other)))
         raise TypeError(f"Cannot add object of type {type(other)} to ShapeList")
 
-    def __iadd__(self, other: Shape | Iterable[Shape]) -> Self:  # type: ignore
+    def __iadd__(self, other: Shape | Iterable[Shape]) -> Self:  # type: ignore[override]
         """In-place addition to this ShapeList"""
         if isinstance(other, (Vector, Shape)):
             self.append(tcast(T, other))
         elif isinstance(other, Iterable) and all(
             isinstance(o, (Shape, Vector)) for o in other
         ):
-            self.extend(other)
+            self.extend(tcast(Iterable[T], other))
         else:
             raise TypeError(f"Cannot add object of type {type(other)} to ShapeList")
         return self
@@ -3883,7 +3885,7 @@ class ShapeList(list[T]):
             return ShapeList(list(self).__getitem__(key))
         return list(self).__getitem__(key)
 
-    def __gt__(self, sort_by: Axis | SortBy = Axis.Z) -> ShapeList[T]:  # type: ignore
+    def __gt__(self, sort_by: Axis | SortBy = Axis.Z) -> ShapeList[T]:  # type: ignore[override]
         """Sort operator >"""
         return self._sort_by(sort_by, reverse=False)
 
@@ -3891,13 +3893,13 @@ class ShapeList(list[T]):
         """Group and select smallest group operator <<"""
         return self._group_by(group_by)[0]
 
-    def __lt__(self, sort_by: Axis | SortBy = Axis.Z) -> ShapeList[T]:  # type: ignore
+    def __lt__(self, sort_by: Axis | SortBy = Axis.Z) -> ShapeList[T]:  # type: ignore[override]
         """Reverse sort operator <"""
         return self._sort_by(sort_by, reverse=True)
 
     # Normally implementing __eq__ is enough, but ShapeList subclasses list,
     # which already implements __ne__, so we need to override it, too
-    def __ne__(self, other: ShapeList) -> bool:  # type: ignore
+    def __ne__(self, other: ShapeList) -> bool:  # type: ignore[override]
         """ShapeLists inequality operator !="""
         return (
             set(self) != set(other) if isinstance(other, ShapeList) else NotImplemented
@@ -3957,7 +3959,7 @@ class ShapeList(list[T]):
 
     def compounds(self) -> ShapeList[Compound]:
         """compounds - all the compounds in this ShapeList"""
-        return ShapeList([c for shape in self for c in shape.compounds()])  # type: ignore
+        return ShapeList([c for shape in self for c in shape.compounds()])  # type: ignore[union-attr]
 
     def edge(self) -> Edge:
         """Return the Edge"""
@@ -3969,7 +3971,7 @@ class ShapeList(list[T]):
 
     def edges(self) -> ShapeList[Edge]:
         """edges - all the edges in this ShapeList"""
-        return ShapeList([e for shape in self for e in shape.edges()])  # type: ignore
+        return ShapeList([e for shape in self for e in shape.edges()])  # type: ignore[union-attr]
 
     def face(self) -> Face:
         """Return the Face"""
@@ -3981,7 +3983,7 @@ class ShapeList(list[T]):
 
     def faces(self) -> ShapeList[Face]:
         """faces - all the faces in this ShapeList"""
-        return ShapeList([f for shape in self for f in shape.faces()])  # type: ignore
+        return ShapeList([f for shape in self for f in shape.faces()])  # type: ignore[union-attr]
 
     def filter_by(
         self,
@@ -4357,7 +4359,7 @@ class ShapeList(list[T]):
 
     def shells(self) -> ShapeList[Shell]:
         """shells - all the shells in this ShapeList"""
-        return ShapeList([s for shape in self for s in shape.shells()])  # type: ignore
+        return ShapeList([s for shape in self for s in shape.shells()])  # type: ignore[union-attr]
 
     def solid(self) -> Solid:
         """Return the Solid"""
@@ -4369,7 +4371,7 @@ class ShapeList(list[T]):
 
     def solids(self) -> ShapeList[Solid]:
         """solids - all the solids in this ShapeList"""
-        return ShapeList([s for shape in self for s in shape.solids()])  # type: ignore
+        return ShapeList([s for shape in self for s in shape.solids()])  # type: ignore[union-attr]
 
     def sort_by(
         self,
@@ -4451,7 +4453,7 @@ class ShapeList(list[T]):
                 with_radius = [obj for obj in self if hasattr(obj, "radius")]
                 objects = sorted(
                     with_radius,
-                    key=lambda obj: obj.radius,  # type: ignore
+                    key=lambda obj: obj.radius,  # type: ignore[union-attr]
                     reverse=reverse,
                 )
             elif sort_by == SortBy.DISTANCE:
@@ -4464,14 +4466,14 @@ class ShapeList(list[T]):
                 with_area = [obj for obj in self if hasattr(obj, "area")]
                 objects = sorted(
                     with_area,
-                    key=lambda obj: obj.area,  # type: ignore
+                    key=lambda obj: obj.area,  # type: ignore[union-attr]
                     reverse=reverse,
                 )
             elif sort_by == SortBy.VOLUME:
                 with_volume = [obj for obj in self if hasattr(obj, "volume")]
                 objects = sorted(
                     with_volume,
-                    key=lambda obj: obj.volume,  # type: ignore
+                    key=lambda obj: obj.volume,  # type: ignore[union-attr]
                     reverse=reverse,
                 )
         else:
@@ -4494,7 +4496,7 @@ class ShapeList(list[T]):
             ShapeList: Sorted shapes
         """
         distances = sorted(
-            [(obj.distance_to(other), obj) for obj in self],  # type: ignore
+            [(obj.distance_to(other), obj) for obj in self],  # type: ignore[union-attr]
             key=lambda obj: obj[0],
             reverse=reverse,
         )
@@ -4510,7 +4512,7 @@ class ShapeList(list[T]):
 
     def vertices(self) -> ShapeList[Vertex]:
         """vertices - all the vertices in this ShapeList"""
-        return ShapeList([v for shape in self for v in shape.vertices()])  # type: ignore
+        return ShapeList([v for shape in self for v in shape.vertices()])  # type: ignore[union-attr]
 
     def wire(self) -> Wire:
         """Return the Wire"""
@@ -4522,7 +4524,7 @@ class ShapeList(list[T]):
 
     def wires(self) -> ShapeList[Wire]:
         """wires - all the wires in this ShapeList"""
-        return ShapeList([w for shape in self for w in shape.wires()])  # type: ignore
+        return ShapeList([w for shape in self for w in shape.wires()])  # type: ignore[union-attr]
 
 
 class Joint(ABC):

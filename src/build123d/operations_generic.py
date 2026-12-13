@@ -135,6 +135,7 @@ def insert(
     if context is None:
         raise RuntimeError("Insert must have an active builder context")
 
+    object_list: list[AddType]
     if isinstance(objects, Iterable) and not isinstance(objects, Compound):
         object_list = list(objects)
     else:

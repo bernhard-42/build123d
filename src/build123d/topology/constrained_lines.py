@@ -389,7 +389,7 @@ def _make_2tan_rad_arcs(
 
     msg = "Unable to find a tangent arc"
     try:
-        gcc = Geom2dGcc_Circ2d2TanRad(*q_o, radius, TOLERANCE)
+        gcc = Geom2dGcc_Circ2d2TanRad(q_o[0], q_o[1], radius, TOLERANCE)
     except Standard_Failure as con_err:
         raise RuntimeError(msg) from con_err
     if not gcc.IsDone() or gcc.NbSolutions() == 0:

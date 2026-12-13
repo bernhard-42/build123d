@@ -53,7 +53,7 @@ from typing import (
 )
 
 import numpy as np
-import webcolors  # type: ignore
+import webcolors  # type: ignore[import-untyped]
 from typing_extensions import deprecated
 from nanocct.Bnd import Bnd_Box, Bnd_OBB
 from nanocct.BRepBndLib import BRepBndLib
@@ -1921,18 +1921,20 @@ class Location:
 
     @overload
     def __init__(
-        self, position: VectorLike, orientation: RotationLike | None = None
+        self, position: VectorLike, orientation: VectorLike | None = None
     ) -> None:
-        """Location from position and optional orientation (see Rotation class)"""
+        """Location from position and optional orientation, the angles about
+        each axis in degrees (see Rotation class)"""
 
     @overload
     def __init__(
         self,
         position: VectorLike,
-        orientation: RotationLike,
+        orientation: VectorLike,
         ordering: Extrinsic | Intrinsic,
     ) -> None:
-        """Location from position and optional orientation (see Rotation class).
+        """Location from position and orientation, the angles about each axis
+        in degrees (see Rotation class).
         Orientation determined by optional ordering, defaults to Intrinsic.XYZ
         """
 
@@ -1987,17 +1989,17 @@ class Location:
             elif gp_trsf is None and isinstance(args[0], gp_Trsf):
                 gp_trsf = args[0]
             elif isinstance(args[0], (Vector, Iterable)):
-                position = Vector(args[0])  # type: ignore
+                position = Vector(args[0])  # type: ignore[arg-type]
                 if len(args) > 1:
                     if isinstance(args[1], (Vector, Iterable)):
-                        orientation = Vector(args[1])  # type: ignore
+                        orientation = Vector(args[1])  # type: ignore[arg-type]
                     elif isinstance(args[1], (int, float)):
                         angle = args[1]
                 if len(args) > 2:
                     if isinstance(args[1], (Vector, Iterable)) and isinstance(
                         args[2], (int, float)
                     ):
-                        direction = Vector(args[1])  # type: ignore
+                        direction = Vector(args[1])  # type: ignore[arg-type]
                         angle = args[2]
                     elif isinstance(args[2], (Intrinsic, Extrinsic)):
                         ordering = args[2]
@@ -3936,9 +3938,7 @@ def all_location_like(items: Iterable[Any]) -> list[Location | Plane]:
     items = list(items)
 
     if wrong_types := set(
-        cast(Type[Any], type(item))
-        for item in items
-        if not isinstance(item, Location | Plane)
+        type(item) for item in items if not isinstance(item, Location | Plane)
     ):
         raise NotAllLocationLikeError(wrong_types)
     return items

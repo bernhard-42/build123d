@@ -151,7 +151,7 @@ class Arrow(BaseSketchObject):
         shaft_pen = shaft_path.perpendicular_line(shaft_width, 0)
         shaft = sweep(shaft_pen, shaft_path, mode=Mode.PRIVATE)
 
-        arrow = cast(Compound, arrow_head.fuse(shaft)).clean()
+        arrow = arrow_head.fuse(shaft).clean()
 
         super().__init__(arrow, rotation=0, align=None, mode=mode)
 

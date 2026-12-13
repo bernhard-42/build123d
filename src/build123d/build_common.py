@@ -1261,7 +1261,7 @@ class LocationList(list[Location]):
         self, *, key: Callable[[Location], Any] | None = None, reverse: bool = False
     ) -> None:
         self._check_editable()
-        super().sort(key=key, reverse=reverse)  # type: ignore[arg-type]
+        super().sort(key=key, reverse=reverse)
 
     def __setitem__(self, index, value) -> None:
         self._check_editable()

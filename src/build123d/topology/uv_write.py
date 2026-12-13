@@ -1311,7 +1311,7 @@ def _halves(edge: Edge) -> list[Edge]:
 
 def _edge_pieces(edge: Edge, cutters: list[Plane]) -> list[Edge]:
     """An edge cut by the given planes, pieces in the edge's own direction"""
-    pieces = [edge]
+    pieces: list[Edge] = [edge]
     for cutter in cutters:
         pieces = [part for piece in pieces for part in _split_all(piece, cutter)]
     if len(pieces) > 1:

@@ -407,7 +407,7 @@ class Vertex(Shape[TopoDS_Vertex]):
 
     # ---- Instance Methods ----
 
-    def __add__(  # type: ignore
+    def __add__(  # type: ignore[override]
         self, other: Vertex | Vector | tuple[float, float, float]
     ) -> Vertex:
         """Add
@@ -462,7 +462,7 @@ class Vertex(Shape[TopoDS_Vertex]):
             return "Vertex()"
         return f"Vertex({self.X}, {self.Y}, {self.Z})"
 
-    def __sub__(self, other: Vertex | Vector | tuple) -> Vertex:  # type: ignore
+    def __sub__(self, other: Vertex | Vector | tuple) -> Vertex:  # type: ignore[override]
         """Subtract
 
         Subtract a Vertex with a Vertex, Vector or Tuple from self

@@ -17,7 +17,7 @@ import platform
 import sys
 from dataclasses import dataclass
 
-from fontTools.ttLib import (  # type: ignore
+from fontTools.ttLib import (  # type: ignore[import-untyped]
     TTFont,
     TTLibError,
     TTLibFileIsCollectionError,

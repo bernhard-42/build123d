@@ -760,7 +760,7 @@ class Compound(Mixin3D[TopoDS_Compound]):
             while iterator.More():
                 child = iterator.Value()
                 if child.ShapeType() == type_map[obj_type]:
-                    results.append(obj_type(downcast(child)))  # type: ignore
+                    results.append(obj_type(downcast(child)))  # type: ignore[arg-type, call-overload]
                 iterator.Next()
 
         return results
@@ -1054,7 +1054,7 @@ class Curve(Compound):
 
     build123d_type: ClassVar[str] = "Curve"
 
-    __add__ = Mixin1D.__add__  # type: ignore
+    __add__ = Mixin1D.__add__  # type: ignore[assignment]
     # ---- Properties ----
 
     @property

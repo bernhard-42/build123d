@@ -94,7 +94,7 @@ from build123d.topology import (
     downcast,
 )
 
-topods_lut = {
+topods_lut: dict[type[TopoDS_Shape], type[Shape]] = {
     TopoDS_Compound: Compound,
     TopoDS_Edge: Edge,
     TopoDS_Face: Face,
