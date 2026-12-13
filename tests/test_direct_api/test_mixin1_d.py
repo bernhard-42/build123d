@@ -583,6 +583,11 @@ class TestMixin1D(unittest.TestCase):
 
             offset_builder.Shape.assert_not_called()
 
+    def test_common_plane_tiny_edge(self):
+        # #1639: sampled points of a near-zero-length edge collapse to one
+        tiny = Edge.make_circle(1e-7, start_angle=0, end_angle=90)
+        self.assertIsNone(tiny.common_plane())
+
     def test_common_plane(self):
         # Straight and circular lines
         l = Edge.make_line((0, 0, 0), (5, 0, 0))
