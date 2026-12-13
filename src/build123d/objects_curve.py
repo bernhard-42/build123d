@@ -60,7 +60,7 @@ def _get_builder_context():
 
 
 @overload
-def _localize(point: VectorLike, /) -> Vector: ...  # type: ignore[overload-overlap]
+def _localize(point: VectorLike, /) -> Vector: ...
 
 
 @overload
@@ -161,6 +161,7 @@ class BaseCurveObject(Curve, BaseObject):
         self.mode = mode
         super().__init__(curve.wrapped)
 
+
 class BaseLineObject(Wire, BaseObject):
     """BaseLineObject specialized for Wire.
 
@@ -175,6 +176,7 @@ class BaseLineObject(Wire, BaseObject):
         self.mode = mode
         super().__init__(curve.wrapped)
 
+
 class BaseEdgeObject(Edge, BaseObject):
     """BaseEdgeObject specialized for Edge.
 
@@ -188,6 +190,7 @@ class BaseEdgeObject(Edge, BaseObject):
     def __init__(self, curve: Edge, mode: Mode = Mode.ADD):
         self.mode = mode
         super().__init__(curve.wrapped)
+
 
 class Airfoil(BaseLineObject):
     """
@@ -246,7 +249,6 @@ class Airfoil(BaseLineObject):
         # - x is the distance along the chord (0 at the leading edge, 1 at the trailing edge),
         # - t is the maximum thickness as a fraction of the chord (e.g. 0.12 for a NACA 2412),
         # - yₜ gives the half-thickness at each chordwise location.
-
 
         m, p, t = Airfoil.parse_naca4(airfoil_code)
 
@@ -332,7 +334,7 @@ class Bezier(BaseEdgeObject):
         mode: Mode = Mode.ADD,
     ):
 
-        cntl_pnt_list = flatten_sequence(*cntl_pnts)
+        cntl_pnt_list = flatten_sequence(*cntl_pnts, points=True)
         polls = _localize(*cntl_pnt_list)
         curve = Edge.make_bezier(*polls, weights=weights)
 
@@ -626,9 +628,9 @@ class CenterArc(BaseEdgeObject):
             if not trimmed_arc and not trimmed_arc2:
                 raise ValueError(f"CenterArc doesn't intersect arc limit {arc_size}")
 
-            arc = ShapeList(
-                [a for a in [trimmed_arc, trimmed_arc2] if a]
-            ).sort_by(Edge.length)[0]
+            arc = ShapeList([a for a in [trimmed_arc, trimmed_arc2] if a]).sort_by(
+                Edge.length
+            )[0]
 
         super().__init__(arc, mode=mode)
 
@@ -870,7 +872,6 @@ class ConstrainedArcs(BaseCurveObject):
         *args,
         **kwargs,
     ):
-
 
         selector = kwargs.pop("selector", lambda arcs: arcs)
         mode = kwargs.pop("mode", Mode.ADD)
@@ -1116,7 +1117,13 @@ class DoubleTangentArc(BaseEdgeObject):
             dist, p1, p2 = other.distance_to_with_closest_points(circle)
             if dist > TOLERANCE:  # If they aren't touching
                 continue
-            other_axis = Axis(p1, other.tangent_at(p1))
+            # A Curve has no tangent of its own: use that of the edge touched
+            touched = (
+                other.edges().sort_by_distance(p1)[0]
+                if isinstance(other, Curve)
+                else other
+            )
+            other_axis = Axis(p1, touched.tangent_at(p1))
             circle_axis = Axis(p2, circle.tangent_at(p2))
             if other_axis.is_parallel(circle_axis, 0.05):
                 arc_centers.append(arc_center)
@@ -1190,22 +1197,30 @@ class EllipticalCenterArc(BaseEdgeObject):
                 else AngularDirection.CLOCKWISE
             )
 
-            curve = Edge.make_ellipse(
-                x_radius=x_radius,
-                y_radius=y_radius,
-                start_angle=start_angle,
-                end_angle=end_a,
-                angular_direction=direction,
-            ).rotate(Axis.Z, rotation).translate(center_pnt)
+            curve = (
+                Edge.make_ellipse(
+                    x_radius=x_radius,
+                    y_radius=y_radius,
+                    start_angle=start_angle,
+                    end_angle=end_a,
+                    angular_direction=direction,
+                )
+                .rotate(Axis.Z, rotation)
+                .translate(center_pnt)
+            )
 
         else:
             # The whole ellipse, beginning and ending at the start of the arc
-            curve = Edge.make_ellipse(
-                x_radius=x_radius,
-                y_radius=y_radius,
-                start_angle=start_angle,
-                end_angle=start_angle + 360.0,
-            ).rotate(Axis.Z, rotation).translate(center_pnt)
+            curve = (
+                Edge.make_ellipse(
+                    x_radius=x_radius,
+                    y_radius=y_radius,
+                    start_angle=start_angle,
+                    end_angle=start_angle + 360.0,
+                )
+                .rotate(Axis.Z, rotation)
+                .translate(center_pnt)
+            )
 
             trimmed_curve = curve.trim_to_other(arc_factor)
             trimmed_curve2 = curve.reversed(reconstruct=True).trim_to_other(arc_factor)
@@ -1265,7 +1280,6 @@ class EllipticalStartArc(BaseEdgeObject):
         def proj_to_plane(v: Vector, n: Vector) -> Vector:
             n = n.normalized()
             return v - n * v.dot(n)
-
 
         start_pnt = Vector(start_pnt)
 
@@ -1350,9 +1364,9 @@ class EllipticalStartArc(BaseEdgeObject):
                     f"EllipticalStartArc doesn't intersect arc limit {arc_size}"
                 )
 
-            arc = ShapeList(
-                [a for a in (trimmed_arc, trimmed_arc2) if a]
-            ).sort_by(Edge.length)[0]
+            arc = ShapeList([a for a in (trimmed_arc, trimmed_arc2) if a]).sort_by(
+                Edge.length
+            )[0]
 
         super().__init__(arc, mode=mode)
 
@@ -1405,12 +1419,16 @@ class ParabolicCenterArc(BaseEdgeObject):
                 else AngularDirection.CLOCKWISE
             )
 
-            curve = Edge.make_parabola(
-                focal_length=focal_length,
-                start_angle=start_angle,
-                end_angle=end_a,
-                angular_direction=direction,
-            ).rotate(Axis.Z, rotation).translate(vertex_pnt)
+            curve = (
+                Edge.make_parabola(
+                    focal_length=focal_length,
+                    start_angle=start_angle,
+                    end_angle=end_a,
+                    angular_direction=direction,
+                )
+                .rotate(Axis.Z, rotation)
+                .translate(vertex_pnt)
+            )
 
         else:
 
@@ -1498,13 +1516,17 @@ class HyperbolicCenterArc(BaseEdgeObject):
                 else AngularDirection.CLOCKWISE
             )
 
-            curve = Edge.make_hyperbola(
-                x_radius=x_radius,
-                y_radius=y_radius,
-                start_angle=start_angle,
-                end_angle=end_a,
-                angular_direction=direction,
-            ).rotate(Axis.Z, rotation).translate(center_pnt)
+            curve = (
+                Edge.make_hyperbola(
+                    x_radius=x_radius,
+                    y_radius=y_radius,
+                    start_angle=start_angle,
+                    end_angle=end_a,
+                    angular_direction=direction,
+                )
+                .rotate(Axis.Z, rotation)
+                .translate(center_pnt)
+            )
 
         else:
 
@@ -1624,7 +1646,7 @@ class FilletPolyline(BaseLineObject):
         mode: Mode = Mode.ADD,
     ):
 
-        points = flatten_sequence(*pts)
+        points = flatten_sequence(*pts, points=True)
 
         # Handle user closed polylines
         if (Vector(points[0]) - Vector(points[-1])).length < TOLERANCE:
@@ -1781,8 +1803,13 @@ class JernArc(BaseEdgeObject):
             When a limit object is provided instead of a numeric angular size, JernArc
             constructs the valid tangent arc(s) from the given start point and tangent,
             trims them at their first intersection with the limit, and returns the one
-            requiring the shortest travel from the start. If neither valid arc intersects
-            the limit, a ValueError is raised.
+            requiring the shortest travel from the start unless angular_direction
+            selects a direction. If the selected arc does not intersect the limit, a
+            ValueError is raised.
+        angular_direction (AngularDirection, optional): the direction of travel
+            to an arc limit, as seen looking down on the plane of the arc. Not valid
+            with a numeric arc size, whose sign sets the direction. Defaults to None
+            (shortest travel).
         mode (Mode, optional): combination mode. Defaults to Mode.ADD
 
     Attributes:
@@ -1799,6 +1826,7 @@ class JernArc(BaseEdgeObject):
         tangent: VectorLike,
         radius: float,
         arc_size: float | Shape | Axis | Location | Plane | VectorLike,
+        angular_direction: AngularDirection | None = None,
         mode: Mode = Mode.ADD,
     ):
 
@@ -1815,6 +1843,8 @@ class JernArc(BaseEdgeObject):
 
         arc_factor = Vector(arc_size) if isinstance(arc_size, Sequence) else arc_size
         if isinstance(arc_factor, (int, float)):
+            if angular_direction is not None:
+                raise ValueError("angular_direction can only be used with an arc limit")
             arc_direction = copysign(1.0, arc_factor)
             arc_untrimed_size = arc_factor
         else:
@@ -1852,15 +1882,21 @@ class JernArc(BaseEdgeObject):
             arc = Edge.make_tangent_arc(start, start_tangent, end_of_arc)
 
         if not isinstance(arc_factor, (int, float)):
-            trimmed_arc = arc.trim_to_other(arc_factor)
-            trimmed_arc2 = arc2.trim_to_other(arc_factor)
+            if angular_direction is None:
+                arc_candidates = [arc, arc2]
+            elif angular_direction == AngularDirection.CLOCKWISE:
+                arc_candidates = [arc2]
+            else:
+                arc_candidates = [arc]
+            trimmed_arcs = [
+                candidate.trim_to_other(arc_factor) for candidate in arc_candidates
+            ]
+            trimmed_edges = [trimmed for trimmed in trimmed_arcs if trimmed]
 
-            if not trimmed_arc and not trimmed_arc2:
+            if not trimmed_edges:
                 raise ValueError(f"JernArc doesn't intersect arc limit {arc_size}")
 
-            arcs = ShapeList(
-                [a for a in [trimmed_arc, trimmed_arc2] if a]
-            ).sort_by(Edge.length)
+            arcs = ShapeList(trimmed_edges).sort_by(Edge.length)
             arc = arcs[0]  # pylint: disable=no-member
         self.center_point = arc.arc_center
         self.end_of_arc = arc.position_at(1)  # pylint: disable=no-member
@@ -1884,10 +1920,9 @@ class Line(BaseEdgeObject):
     _applies_to = [BuildLine._tag]
 
     def __init__(self, *pts: VectorLike | Iterable[VectorLike], mode: Mode = Mode.ADD):
-        points = flatten_sequence(*pts)
+        points = flatten_sequence(*pts, points=True)
         if len(points) != 2:
             raise ValueError("Line requires two pts")
-
 
         points_localized = _localize(*points)
 
@@ -2063,7 +2098,7 @@ class Polyline(BaseLineObject):
         mode: Mode = Mode.ADD,
     ):
 
-        points = flatten_sequence(*pts)
+        points = flatten_sequence(*pts, points=True)
         if len(points) < 2:
             raise ValueError("Polyline requires two or more pts")
 
@@ -2194,14 +2229,12 @@ class Spline(BaseEdgeObject):
         periodic: bool = False,
         mode: Mode = Mode.ADD,
     ):
-        points = flatten_sequence(*pts)
+        points = flatten_sequence(*pts, points=True)
 
         spline_pts = _localize(*points)
 
         if tangents:
-            spline_tangents = [
-                Vector(tangent).normalized() for tangent in tangents
-            ]
+            spline_tangents = [Vector(tangent).normalized() for tangent in tangents]
         else:
             spline_tangents = None
 
@@ -2251,7 +2284,7 @@ class TangentArc(BaseEdgeObject):
         tangent_from_first: bool = True,
         mode: Mode = Mode.ADD,
     ):
-        points = flatten_sequence(*pts)
+        points = flatten_sequence(*pts, points=True)
 
         if len(points) != 2:
             raise ValueError("tangent_arc requires two points")
@@ -2283,7 +2316,7 @@ class ThreePointArc(BaseEdgeObject):
 
     def __init__(self, *pts: VectorLike | Iterable[VectorLike], mode: Mode = Mode.ADD):
 
-        points = flatten_sequence(*pts)
+        points = flatten_sequence(*pts, points=True)
         if len(points) != 3:
             raise ValueError("ThreePointArc requires three points")
         points_localized = _localize(*points)

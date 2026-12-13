@@ -32,15 +32,13 @@ from __future__ import annotations
 from math import atan2, cos, isnan, sin, pi
 from collections.abc import Sequence
 from typing import overload, TYPE_CHECKING, Callable, TypeVar
-from typing import cast as tcast
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeVertex
-from OCP.BRepLib import BRepLib
-from OCP.GCPnts import GCPnts_AbscissaPoint
-from OCP.Geom import Geom_Plane
-from OCP.Geom2d import (
+from nanocct.BRepAdaptor import BRepAdaptor_Curve
+from nanocct.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeVertex
+from nanocct.BRepLib import BRepLib
+from nanocct.GCPnts import GCPnts_AbscissaPoint
+from nanocct.Geom import Geom_Plane
+from nanocct.Geom2d import (
     Geom2d_CartesianPoint,
     Geom2d_Circle,
     Geom2d_Curve,
@@ -48,9 +46,9 @@ from OCP.Geom2d import (
     Geom2d_Point,
     Geom2d_TrimmedCurve,
 )
-from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
-from OCP.Geom2dAPI import Geom2dAPI_ProjectPointOnCurve, Geom2dAPI_InterCurveCurve
-from OCP.Geom2dGcc import (
+from nanocct.Geom2dAdaptor import Geom2dAdaptor_Curve
+from nanocct.Geom2dAPI import Geom2dAPI_ProjectPointOnCurve, Geom2dAPI_InterCurveCurve
+from nanocct.Geom2dGcc import (
     Geom2dGcc_Circ2d2TanOn,
     Geom2dGcc_Circ2d2TanRad,
     Geom2dGcc_Circ2d3Tan,
@@ -60,9 +58,9 @@ from OCP.Geom2dGcc import (
     Geom2dGcc_Lin2d2Tan,
     Geom2dGcc_QualifiedCurve,
 )
-from OCP.GeomAbs import GeomAbs_CurveType
-from OCP.GeomAPI import GeomAPI
-from OCP.gp import (
+from nanocct.GeomAbs import GeomAbs_CurveType
+from nanocct.GeomAPI import GeomAPI
+from nanocct.gp import (
     gp_Ax2d,
     gp_Ax3,
     gp_Circ2d,
@@ -74,14 +72,10 @@ from OCP.gp import (
     gp_Pnt2d,
     gp_Vec2d,
 )
-from OCP.IntAna2d import IntAna2d_AnaIntersection
-from OCP.Standard import (
-    Standard_ConstructionError,
-    Standard_DomainError,
-    Standard_Failure,
-    Standard_OutOfRange,
-)
-from OCP.TopoDS import TopoDS_Edge
+from nanocct.IntAna2d import IntAna2d_AnaIntersection
+from nanocct.Standard import Standard_Failure
+from nanocct.TopoDS import TopoDS_Edge
+from nanocct.BRep import BRep_Tool
 
 from build123d.build_enums import Sagitta, Tangency
 from build123d.geometry import Axis, TOLERANCE, Vector, VectorLike
@@ -96,16 +90,6 @@ TWrap = TypeVar("TWrap")  # whatever the factory returns (Edge or a subclass)
 # Reuse a single XY plane for 3D->2D projection and for 2D-edge building
 _pln_xy = gp_Pln(gp_Ax3(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)))
 _surf_xy = Geom_Plane(_pln_xy)
-
-# The exceptions a tangency solver raises when it fails. OCP's exception classes
-# do not derive from one another and the class raised for the same failure
-# differs between platforms, so each has to be named.
-_SOLVER_ERRORS = (
-    Standard_ConstructionError,
-    Standard_DomainError,
-    Standard_Failure,
-    Standard_OutOfRange,
-)
 
 
 # ---------------------------
@@ -140,8 +124,7 @@ def _edge_to_qualified_2d(
     """Convert a TopoDS_Edge into 2d curve & extract properties"""
 
     # 1) Underlying curve + range (also retrieve location to be safe)
-    hcurve3d = BRep_Tool.Curve_s(edge, float(), float())
-    first, last = BRep_Tool.Range_s(edge)
+    hcurve3d, first, last = BRep_Tool.Curve_s(edge)
 
     # 2) Convert to 2D on Plane.XY (Z-up frame at origin)
     hcurve2d = GeomAPI.To2d_s(hcurve3d, _pln_xy)  # -> Handle_Geom2d_Curve
@@ -229,8 +212,11 @@ def _two_arc_edges_from_params(
     u1n = _norm_on_period(u1, 0.0, period)
     u2n = _norm_on_period(u2, 0.0, period)
 
-    # Guard degeneracy
-    if d <= TOLERANCE or abs(period - d) <= TOLERANCE:
+    # Guard degeneracy: d is a parameter (radians) while TOLERANCE is a length,
+    # so compare arc lengths.  When the tangency points coincide the pair
+    # collapses into a zero-length arc and the full circumference; neither is
+    # usable, and rejecting the whole pair keeps the check scale invariant.
+    if min(d, period - d) * circ.Radius() <= TOLERANCE:
         return ShapeList()
 
     minor = _edge_from_circle(h2d_circle, u1n, u1n + d)
@@ -274,15 +260,15 @@ def _gp_lin2d_from_axis(ax: Axis) -> gp_Lin2d:
 
 
 # def _qstr(q) -> str:  # pragma: no cover
-#     """Debugging facility that works with OCP's GccEnt enum values"""
+#     """Debugging facility that works with OCCT's GccEnt enum values"""
 #     try:
-#         from OCP.GccEnt import GccEnt_enclosed, GccEnt_enclosing, GccEnt_outside
+#         from nanocct.GccEnt import GccEnt_enclosed, GccEnt_enclosing, GccEnt_outside
 
 #         try:
-#             from OCP.GccEnt import GccEnt_unqualified
+#             from nanocct.GccEnt import GccEnt_unqualified
 #         except ImportError:
 #             # Some OCCT versions name this 'noqualifier'
-#             from OCP.GccEnt import GccEnt_noqualifier as GccEnt_unqualified
+#             from nanocct.GccEnt import GccEnt_noqualifier as GccEnt_unqualified
 #         mapping = {
 #             GccEnt_enclosed: "enclosed",
 #             GccEnt_enclosing: "enclosing",
@@ -403,8 +389,8 @@ def _make_2tan_rad_arcs(
 
     msg = "Unable to find a tangent arc"
     try:
-        gcc = Geom2dGcc_Circ2d2TanRad(*q_o, radius, TOLERANCE)
-    except _SOLVER_ERRORS as con_err:
+        gcc = Geom2dGcc_Circ2d2TanRad(q_o[0], q_o[1], radius, TOLERANCE)
+    except Standard_Failure as con_err:
         raise RuntimeError(msg) from con_err
     if not gcc.IsDone() or gcc.NbSolutions() == 0:
         raise RuntimeError(msg)
@@ -557,7 +543,7 @@ def _make_2tan_on_arcs(
             assert isinstance(q_o[0], Geom2d_Point)
             assert isinstance(q_o[1], Geom2d_Point)
             gcc = Geom2dGcc_Circ2d2TanOn(q_o[0], q_o[1], adapt_on, TOLERANCE)
-    except _SOLVER_ERRORS as con_err:
+    except Standard_Failure as con_err:
         raise RuntimeError(msg) from con_err
 
     if not gcc.IsDone() or gcc.NbSolutions() == 0:
@@ -655,7 +641,7 @@ def _make_3tan_arcs(
     msg = "Unable to find a circle tangent to all three objects"
     try:
         gcc = Geom2dGcc_Circ2d3Tan(*q_o, TOLERANCE, *guesses)
-    except _SOLVER_ERRORS as con_err:
+    except Standard_Failure as con_err:
         raise RuntimeError(msg) from con_err
     if not gcc.IsDone() or gcc.NbSolutions() == 0:
         raise RuntimeError(msg)
@@ -870,7 +856,7 @@ def _make_tan_on_rad_arcs(
 
         # Project center onto the (trimmed) 2D locus
         proj = Geom2dAPI_ProjectPointOnCurve(center2d, h_on2d)
-        u_on = tcast(float, proj.Parameter(1))
+        u_on = proj.Parameter(1)
 
         # Respect the trimmed interval (handles periodic curves too)
         if not _param_in_trim(u_on, on_first, on_last, h_on2d):

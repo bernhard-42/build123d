@@ -16,9 +16,8 @@ desc:
     behind at the start, the swept faces and the part ahead at the end of the
     path are sewn into one solid.
 
-    A solid that can't be split in two, as one with a part that hides another,
-    is swept along a straight path from what is seen of it from behind and
-    from ahead, see solid_sweep_seen.
+    A straight path needs none of this: Solid.sweep extrudes the faces of the
+    solid that look backward and fuses them with the solid at the end.
 
 license:
 
@@ -41,31 +40,32 @@ license:
 from __future__ import annotations
 
 import copy
-from itertools import pairwise, permutations
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_RoundCorner
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
-from OCP.BRepTools import BRepTools_WireExplorer
-from OCP.Standard import Standard_Failure
-from OCP.StdFail import StdFail_NotDone
-from OCP.TopoDS import TopoDS
+from nanocct import TopoDS
+from nanocct.BRepBuilderAPI import (
+    BRepBuilderAPI_NurbsConvert,
+    BRepBuilderAPI_RoundCorner,
+)
+from nanocct.BRepOffsetAPI import BRepOffsetAPI_MakePipeShell
+from nanocct.BRepTools import BRepTools_WireExplorer
+from nanocct.Standard import Standard_Failure
+from nanocct.StdFail import StdFail_NotDone
 
 from build123d.build_enums import GeomType, Keep
 from build123d.geometry import TOLERANCE, Axis, Plane, Vector
 
-from .one_d import Edge, Wire, topo_explore_connected_faces
+from .one_d import Edge, Wire
 from .shape_core import Shape, ShapeList, SkipClean
 from .silhouette import (
     Viewer,
     front_facing_fragments,
     split_by_silhouette,
-    visible_regions,
 )
-from .two_d import Face, Shell
-from .zero_d import Vertex
+from .two_d import Face
 
 if TYPE_CHECKING:  # pragma: no cover
     from .three_d import Solid
@@ -240,116 +240,19 @@ def solid_sweep_split(
     return behind, ahead, rim
 
 
-def solid_sweep_seen(
-    solid: Solid, direction: Vector
-) -> tuple[ShapeList[Face], list[Edge]]:
-    """What is seen of a Solid from behind, looking along a direction, closed
-    into a shell with a rim that can be swept
-
-    Where a part of the solid hides another, the faces seen stop at an edge of
-    the near part and start again at the line of its shadow on the far part.
-    Seen along the direction the two lie one over the other, see
-    :meth:`Edge.is_subset_of`. Neither is left in the rim, and the flat face
-    between them, which runs along the direction, closes the step in the shell.
-
-    Args:
-        solid (Solid): the solid
-        direction (Vector): the direction it is seen along
-
-    Raises:
-        ValueError: the faces seen are not joined to each other, or an edge and
-            its shadow do not lie in a plane
-
-    Returns:
-        tuple[ShapeList[Face], list[Edge]]: the faces seen with those that
-        close the steps between them, and the edges of their rim that sweep a
-        surface along the direction
-    """
-    reach = solid.bounding_box().diagonal
-    behind = Plane(solid.center() - direction * 2 * reach, z_dir=direction)
-    screen = Face.make_rect(4 * reach, 4 * reach, behind)
-    faces = visible_regions(screen, solid, direction)
-    shell = Shell(faces)
-    rim = [
-        edge
-        for edge in shell.edges()
-        if len(topo_explore_connected_faces(edge, shell)) == 1
-    ]
-    # each edge as it is seen; one that lies along the direction is not
-    flat = [
-        (
-            None
-            if edge.geom_type == GeomType.LINE
-            and (edge % 0).cross(direction).length < TOLERANCE
-            else edge.project_to_shape(screen, -direction)[0]
-        )
-        for edge in rim
-    ]
-
-    def over(edge: Edge, point: Vector) -> Vector:
-        """The point of edge in line with point along the direction"""
-        line = Edge.make_line(
-            point - direction * 4 * reach, point + direction * 4 * reach
-        )
-        return edge.distance_to_with_closest_points(line)[1]
-
-    # the stretches of each edge that lie over or under another
-    covered: list[list[tuple[float, float]]] = [[] for _ in rim]
-    for (i, inner), (j, outer) in permutations(enumerate(rim), 2):
-        seen_inner, seen_outer = flat[i], flat[j]
-        if seen_inner is None or seen_outer is None:
-            continue
-        if not seen_inner.is_subset_of(seen_outer):
-            continue
-        if i > j and seen_outer.is_subset_of(seen_inner):
-            continue  # the same two the other way round
-        ends = [over(outer, inner @ at) for at in (0, 1)]
-        low, high = sorted(outer.param_at_point(end) for end in ends)
-        covered[i].append((0.0, 1.0))
-        covered[j].append((low, high))
-        joins = [
-            Edge.make_line(end, inner @ at)
-            for at, end in enumerate(ends)
-            if abs(end - inner @ at) > TOLERANCE
-        ]
-        stretch = outer.trim(*ends)
-        try:
-            faces.append(Face(Wire([inner, stretch, *joins])))
-        except ValueError:  # the kernel's shadow line is not quite flat
-            faces.append(Face.make_surface_from_curves(inner, stretch))
-
-    kept: list[Edge] = []
-    for edge, seen, stretches in zip(rim, flat, covered):
-        if seen is None:
-            continue  # sweeps no surface
-        at = 0.0
-        for low, high in sorted(stretches) + [(1.0, 1.0)]:
-            if low - at > TOLERANCE:
-                kept.append(edge.trim(at, low))
-            at = max(at, high)
-    return faces, kept
-
-
 def clean_solid_sweep(swept: Solid) -> Solid:
     """A swept Solid with the faces that were split put back together
 
     Its faces are split along the silhouette of the solid, by the seams and
     poles of their surfaces, and where the faces swept along two stretches of
     the path meet. Left in pieces, the two ends of a swept sphere or cone make
-    a boolean with the result invalid.
-
-    Cleaning can go too far. The kernel merges the faces of a sphere swept
-    round a circle into one face with no edge, which every boolean then
-    ignores, so a cleaned solid with such a face is not kept. Within a
-    SkipClean context nothing is cleaned.
+    a boolean with the result invalid. Within a SkipClean context nothing is
+    cleaned.
     """
     if not SkipClean.clean:
         return swept
     # the cleaned solid can need its tolerances put right to be valid
-    tidied = copy.copy(swept).clean().fix()
-    if tidied.is_valid and all(face.edges() for face in tidied.faces()):
-        return tidied
-    return swept
+    return copy.copy(swept).clean().fix()
 
 
 def solid_sweep_rim(
@@ -370,18 +273,6 @@ def solid_sweep_rim(
     rim_edges = [edge for edge in start_cap.edges() if edge in end_edges]
     not_one_loop = "The silhouette of the solid along the path must be one closed loop"
 
-    # Round a loop every vertex is the end of two edges, or both ends of one
-    ends: dict[Vertex, int] = {}
-    for edge in rim_edges:
-        vertices = list(edge.vertices())
-        for vertex in vertices if len(vertices) > 1 else vertices * 2:
-            ends[vertex] = ends.get(vertex, 0) + 1
-    for vertex, count in ends.items():
-        if count != 2:
-            raise ValueError(
-                f"{not_one_loop}, but it {'meets itself' if count > 2 else 'ends'} "
-                f"at {Vector(vertex):.6g}"
-            )
     rims = Wire.combine(rim_edges) if rim_edges else []
     if len(rims) != 1:
         raise ValueError(f"{not_one_loop}, found {len(rims)}")

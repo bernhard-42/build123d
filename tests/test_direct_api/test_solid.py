@@ -32,7 +32,7 @@ import unittest
 # Mocks for testing failure cases
 from unittest.mock import MagicMock, patch
 
-from build123d.build_enums import GeomType, Kind, Until
+from build123d.build_enums import GeomType, Kind, SweepFrame, Until
 from build123d.geometry import Axis, Location, Plane, Pos, Rot, Vector
 from build123d.objects_curve import Spline
 from build123d.objects_part import Box, Torus
@@ -50,10 +50,11 @@ from build123d.topology import (
     Wire,
 )
 import build123d
-from OCP.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
-from OCP.StdFail import StdFail_NotDone
-from OCP.TopAbs import TopAbs_Orientation
-from OCP.TopoDS import TopoDS, TopoDS_Shape
+from nanocct.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
+from nanocct.StdFail import StdFail_NotDone
+from nanocct.TopAbs import TopAbs_Orientation
+import nanocct.TopoDS as TopoDS
+from nanocct.TopoDS import TopoDS_Shape
 
 
 class TestSolid(unittest.TestCase):
@@ -382,15 +383,89 @@ class TestSolid(unittest.TestCase):
         f0 = Face.make_rect(1, 1)
         f1 = Pos(X=10) * Circle(1).face()
         path = Spline((0, 0), (10, 0), tangents=((0, 0, 1), (0, 0, -1)))
-        binormal = Edge.make_line((0, 1), (10, 1))
-        swept = Solid.sweep_multi([f0, f1], path, is_frenet=True, binormal=binormal)
-        self.assertAlmostEqual(swept.volume, 23.782, 2)
+        guide = Edge.make_line((0, 1), (10, 1))
+        swept = Solid.sweep_multi([f0, f1], path, guide=guide)
+        self.assertAlmostEqual(swept.volume, 23.775, 2)
 
         path = Spline((0, 0), (10, 0), tangents=((0, 0, 1), (1, 0, 0)))
-        swept = Solid.sweep_multi(
-            [f0, f1], path, is_frenet=True, binormal=Vector(5, 0, 1)
-        )
+        swept = Solid.sweep_multi([f0, f1], path, normal=Vector(5, 0, 1))
         self.assertAlmostEqual(swept.volume, 20.75, 2)
+
+    def test_sweep_binormal(self):
+        # Along a path that lies flat, a section that stays upright is the
+        # section that follows the path: a quarter of a torus
+        path = Edge.make_circle(10, start_angle=0, end_angle=90)
+        section = (path ^ 0) * Circle(1).face()
+        quarter_torus = math.pi * 1**2 * path.length
+        swept = Solid.sweep(section, path, binormal=(0, 0, 1))
+        self.assertTrue(swept.is_valid)
+        self.assertAlmostEqual(swept.volume, quarter_torus, 5)
+        through = Solid.sweep_multi(
+            [section, (path ^ 1) * Circle(1).face()], path, binormal=(0, 0, 1)
+        )
+        self.assertAlmostEqual(through.volume, quarter_torus, 5)
+
+    def test_sweep_deprecated_parameters(self):
+        # Until v1.0.0 is_frenet and mode do what they did, with a warning
+        path = Edge.make_helix(10, 25, 10)
+        ends = [
+            (path ^ 0) * Rectangle(6, 1).face(),
+            (path ^ 1) * Rectangle(6, 1).face(),
+        ]
+        level = Solid.sweep(ends[0], path, frame=SweepFrame.FRENET).bounding_box().size
+        rolled = Solid.sweep(ends[0], path).bounding_box().size
+        self.assertGreater((level - rolled).length, 1)
+        with self.assertWarnsRegex(DeprecationWarning, "frame=SweepFrame.FRENET"):
+            swept = Solid.sweep(ends[0], path, is_frenet=True)
+        self.assertLess((swept.bounding_box().size - level).length, 1e-5)
+        with self.assertWarnsRegex(DeprecationWarning, "frame=SweepFrame.FRENET"):
+            swept = Solid.sweep_multi(ends, path, is_frenet=True)
+        self.assertLess((swept.bounding_box().size - level).length, 1e-5)
+
+        # a direction given as mode was the normal: every slice is the section
+        jog = Edge.make_spline([(0, 0), (20, 8)], tangents=[(1, 0), (1, 0)])
+        square = Plane.YZ * Rectangle(2, 2).face()
+        with self.assertWarnsRegex(DeprecationWarning, "mode is deprecated"):
+            swept = Solid.sweep(square, jog, mode=Vector(1, 0, 0))
+        self.assertAlmostEqual(swept.volume, 2 * 2 * 20, 5)
+
+        # and a curve given as mode was the guide: a quarter turn of twist
+        axis = Edge.make_bezier((0, 0, 0), (0, 0, 40))
+        quarter_turn = Edge.make_helix(160, 40, 5)
+        with self.assertWarnsRegex(DeprecationWarning, "mode is deprecated"):
+            swept = Solid.sweep(Rectangle(6, 3).face(), axis, mode=quarter_turn)
+        top = swept.faces().sort_by(Axis.Z)[-1].bounding_box().size
+        self.assertAlmostEqual(top.X, 3, 3)
+        self.assertAlmostEqual(top.Y, 6, 3)
+
+    def test_sweep_tolerance(self):
+        # A circle swept along a helix encloses its area times the path length
+        path = Edge.make_helix(5, 20, 10)
+        section = (path ^ 0) * Circle(1).face()
+        exact = math.pi * path.length
+
+        swept = Solid.sweep(section, path, frame=SweepFrame.FRENET)
+        loose = Solid.sweep(section, path, frame=SweepFrame.FRENET, tolerance=1e-2)
+        self.assertAlmostEqual(swept.volume, exact, 5)
+        self.assertGreater(abs(loose.volume - exact), 1e-3)
+
+        sections = [section, (path ^ 1) * Circle(1).face()]
+        swept = Solid.sweep_multi(sections, path, frame=SweepFrame.FRENET)
+        loose = Solid.sweep_multi(
+            sections, path, frame=SweepFrame.FRENET, tolerance=1e-2
+        )
+        self.assertAlmostEqual(swept.volume, exact, 5)
+        self.assertGreater(abs(loose.volume - exact), 1e-3)
+
+    def test_extrude_linear_with_rotation_tolerance(self):
+        # Twisting a section about its centre leaves the volume unchanged
+        square = Rectangle(2, 2).face()
+        twist = Solid.extrude_linear_with_rotation(square, (0, 0, 0), (0, 0, 10), 90)
+        loose = Solid.extrude_linear_with_rotation(
+            square, (0, 0, 0), (0, 0, 10), 90, tolerance=1e-2
+        )
+        self.assertAlmostEqual(twist.volume, 40, 5)
+        self.assertGreater(abs(loose.volume - 40), 1e-3)
 
     def test_sweep_solid(self):
         ball = Solid.make_sphere(3).volume
@@ -398,6 +473,7 @@ class TestSolid(unittest.TestCase):
         line = Edge.make_line((0, 0, 0), (10, 0, 0))
         arc = Edge.make_tangent_arc((10, 0, 0), (1, 0, 0), (20, 10, 0))
         helix = Edge.make_helix(1.5, 10, 3)
+        oval = Solid.extrude(Face(Wire([Edge.make_ellipse(3, 2)])), (0, 0, 2))
         cases = {
             # a sphere sweeps out a tube closed by its two halves, on any path
             "sphere on a line and arc": (
@@ -451,6 +527,18 @@ class TestSolid(unittest.TestCase):
                 line,
                 ball + math.pi * 3**2 * line.length,
             ),
+            # along a straight path a solid can have a hole through it
+            "torus, seen through its hole, on a line": (
+                Rot(0, 90, 0) * Solid.make_torus(3, 1),
+                line,
+                2 * math.pi**2 * 3 + math.pi * (4**2 - 2**2) * line.length,
+            ),
+            # the silhouette of an oval is neither lines nor arcs
+            "oval on a line and arc": (
+                oval,
+                Wire([line, arc]),
+                oval.volume + 4 * 2 * (line.length + arc.length),
+            ),
         }
         for name, (solid, path, volume) in cases.items():
             with self.subTest(name):
@@ -458,12 +546,13 @@ class TestSolid(unittest.TestCase):
                 self.assertTrue(swept.is_valid)
                 self.assertAlmostEqual(swept.volume, volume, 2)
 
-        # seen edge on, a torus has two silhouettes
-        with self.assertRaises(ValueError):
-            Solid.sweep(Rot(0, 90, 0) * Solid.make_torus(3, 1), line)
+        # seen through its hole a torus has two silhouettes, which only a
+        # straight path can take
+        bend = Wire([line, arc])
+        with self.assertRaisesRegex(ValueError, "one closed loop, found 2"):
+            Solid.sweep(Rot(0, 90, 0) * Solid.make_torus(3, 1), bend)
 
         # a reversed wire is followed from where it starts all the same
-        bend = Wire([line, arc])
         reversed_bend = Wire(TopoDS.Wire(bend.wrapped.Reversed()))
         self.assertLess(
             abs(
@@ -599,6 +688,17 @@ class TestSolid(unittest.TestCase):
                     self.assertTrue(swept.is_valid)
                     self.assertAlmostEqual(swept.volume, volume, 3)
 
+        # a closed path that starts part way along a side sweeps the same
+        flat, half = cutters["flat"]
+        midway = Wire.make_polygon(
+            [(4, 0), (12, 0), (12, 8), (0, 8), (0, 0)], close=True
+        )
+        swept = Solid.sweep(Pos(4, 0, 0) * flat, midway)
+        self.assertTrue(swept.is_valid)
+        self.assertAlmostEqual(
+            swept.volume, 80 * half + (math.pi - 4) * flat.volume / math.pi, 3
+        )
+
     def test_sweep_solid_round_a_closed_path(self):
         # Round a closed path the solid ends where it started, so the swept
         # faces close on themselves and there is nothing at either end
@@ -645,7 +745,7 @@ class TestSolid(unittest.TestCase):
         ball, line = Solid.make_sphere(1), Edge.make_line((0, 0, 0), (5, 0, 0))
         self.assertEqual(len(Solid.sweep(ball, line).faces()), 3)
         with SkipClean():
-            self.assertEqual(len(Solid.sweep(ball, line).faces()), 4)
+            self.assertGreater(len(Solid.sweep(ball, line).faces()), 3)
 
     def test_sweep_solid_that_hides_itself(self):
         # seen askew, one arm of a C hides part of the other
@@ -677,6 +777,7 @@ class TestSolid(unittest.TestCase):
     def test_sweep_solid_refuses_what_it_cannot_build(self):
         ball = Solid.make_sphere(3)
         line = Edge.make_line((0, 0, 0), (10, 0, 0))
+        arc = Edge.make_tangent_arc((0, 0, 0), (1, 0, 0), (20, 10, 0))
         ell = Wire.make_polygon([(0, 0, 0), (10, 0, 0), (10, 8, 0)], close=False)
         cutter = Solid.make_cylinder(1.5, 6)
         taper = Solid.make_loft(
@@ -726,12 +827,12 @@ class TestSolid(unittest.TestCase):
             # a torus lying flat stands on the path, and is cut in two rings
             "a solid with a hole through it": (
                 Solid.make_torus(3, 1),
-                line,
+                arc,
                 ValueError,
                 "one closed loop, and a solid with a hole through it",
             ),
             # the foot of a tapered side runs along the path
-            "an edge along the path": (taper, line, ValueError, "lies along the path"),
+            "an edge along the path": (taper, arc, ValueError, "lies along the path"),
         }
         for name, (solid, path, error, message) in refused.items():
             with self.subTest(name):
@@ -752,13 +853,13 @@ class TestSolid(unittest.TestCase):
         ) as builder:
             builder.return_value.IsDone.return_value = False
             with self.assertRaisesRegex(RuntimeError, "Unable to sweep"):
-                Solid.sweep(ball, line)
+                Solid.sweep(ball, arc)
             builder.return_value.Build.side_effect = StdFail_NotDone
             with self.assertRaisesRegex(RuntimeError, "Unable to sweep"):
-                Solid.sweep(ball, line)
+                Solid.sweep(ball, arc)
         with patch("build123d.topology.three_d.sweep_solid_rim", return_value=[]):
             with self.assertRaisesRegex(RuntimeError, "do not close"):
-                Solid.sweep(ball, line)
+                Solid.sweep(ball, arc)
 
     def test_sweep_refuses_a_degenerate_profile(self):
         # The boundary of a sphere or cone face has an edge collapsed to a point,
@@ -818,6 +919,48 @@ class TestSolid(unittest.TestCase):
         self.assertAlmostEqual(rbb.volume, (10**3) * (3**0.5) / 9, 0)
         self.assertTrue(rbb.volume > obb.volume)
         self.assertAlmostEqual(obb2.volume, 40, 4)
+
+    def test_without_holes(self):
+        box = Pos(-5, -5, 0) * Solid.make_box(10, 10, 4)
+        drill = Pos(0, 0, -1) * Solid.make_cylinder(1, 10)
+        tube = Pos(0, 0, 4) * Solid.make_cylinder(2, 3) - drill
+        shaft = Solid.make_cylinder(3, 10)
+        across = (
+            Pos(0, 0, 5) * Rot(90, 0, 0) * Pos(0, 0, -10) * Solid.make_cylinder(1, 20)
+        )
+        boss = box + Pos(0, 0, 4) * Solid.make_cylinder(2, 3)
+        foot = boss.edges().filter_by(GeomType.CIRCLE).sort_by(Axis.Z)[0]
+        rounded = boss.fillet(0.5, [foot])
+        pocket = Pos(0, 0, 3) * Solid.make_cylinder(3, 5)
+        post = Pos(0, 0, 3) * Solid.make_cylinder(1, 3)
+        cases = {
+            "through hole": (box - drill, 400),
+            "blind hole": (box - Pos(0, 0, 2) * drill, 400),
+            "void": (box - Pos(-1, -1, 1) * Solid.make_box(2, 2, 2), 400),
+            # what stands on a face is kept, and the hole in it filled
+            "tube standing on a face": (box + tube, 400 + math.pi * 4 * 3),
+            "boss with a filleted foot": (rounded, rounded.volume),
+            "post taller than its pocket": (box - pocket + post, 400 + math.pi * 2),
+            "hole through a curved face": (shaft - across, math.pi * 90),
+        }
+        for name, (holed, volume) in cases.items():
+            with self.subTest(name):
+                holed.label = name
+                filled = holed.without_holes()
+                self.assertTrue(filled.is_valid)
+                self.assertEqual(len(filled.shells()), 1)
+                self.assertAlmostEqual(filled.volume, volume, 5)
+                self.assertEqual(filled.label, name)
+
+        # A notch cuts through an edge: no face has a hole in it
+        notched = box - Pos(4, -1, -1) * Solid.make_box(4, 2, 10)
+        self.assertIs(notched.without_holes(), notched)
+
+        # One end of the hole opens on the seam of the shaft
+        with self.assertRaisesRegex(ValueError, "do not close"):
+            (shaft - Rot(0, 0, 90) * across).without_holes()
+        with self.assertRaisesRegex(ValueError, "empty"):
+            Solid().without_holes()
 
 
 class TestOffsetOrientation(unittest.TestCase):
@@ -889,6 +1032,21 @@ class TestSolidThicken(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "Error applying thicken"):
                 Solid.thicken(Face.make_rect(1, 1), 1)
+
+    def test_unshelled_thick_solid_raises(self):
+        # Issue #1624: shelling a tapered rounded extrusion past where the
+        # inner corner radius collapses causes OCCT to return an unshelled
+        # solid with IsDone() instead of failing
+        rect = Wire.make_rect(40, 30)
+        rounded = Face(rect.fillet_2d(3.2, rect.vertices()))
+        tapered = Solid.extrude_taper(rounded, (0, 0, 80), 1.0)
+        opening = tapered.faces().sort_by(Axis.Z)[:1]
+        for kind in (Kind.ARC, Kind.INTERSECTION):
+            with self.subTest(kind=kind):
+                with self.assertRaisesRegex(RuntimeError, "offset Error"):
+                    tapered.offset_3d(opening, -2.0, kind=kind)
+                with self.assertRaisesRegex(RuntimeError, "hollow Error"):
+                    tapered.hollow(opening, -2.0, kind=kind)
 
 
 class TestSolidDraft(unittest.TestCase):

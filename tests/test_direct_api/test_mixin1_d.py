@@ -455,6 +455,9 @@ class TestMixin1D(unittest.TestCase):
         with self.assertWarns(DeprecationWarning):
             both = square.project(side, direction=(-1, 0, 0), closest=False)
         self.assertEqual(len(both), 2)
+        with self.assertWarns(DeprecationWarning):
+            missed = circle.moved(Location((50, 0, 0))).project(target, (0, 0, -1))
+        self.assertEqual(len(missed), 0)
 
     def test_is_forward(self):
         plate = Box(10, 10, 1) - Cylinder(1, 1)
@@ -582,6 +585,11 @@ class TestMixin1D(unittest.TestCase):
                 Wire.make_rect(1, 1).offset_2d(0.1)
 
             offset_builder.Shape.assert_not_called()
+
+    def test_common_plane_tiny_edge(self):
+        # #1639: sampled points of a near-zero-length edge collapse to one
+        tiny = Edge.make_circle(1e-7, start_angle=0, end_angle=90)
+        self.assertIsNone(tiny.common_plane())
 
     def test_common_plane(self):
         # Straight and circular lines

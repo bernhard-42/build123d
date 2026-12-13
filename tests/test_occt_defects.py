@@ -31,6 +31,7 @@ license:
 
 """
 
+import gzip
 import math
 import re
 import tempfile
@@ -39,8 +40,9 @@ from math import cos, radians, sin, tan
 from pathlib import Path
 
 import pytest
-from OCP.Standard import Standard_Failure
-from OCP.StdFail import StdFail_NotDone
+from nanocct.BRep import BRep_Tool
+from nanocct.Standard import Standard_Failure
+from nanocct.StdFail import StdFail_NotDone
 
 from build123d import (
     Align,
@@ -76,12 +78,14 @@ from build123d import (
     Side,
     SlotOverall,
     Solid,
+    SweepFrame,
     Sphere,
     Spline,
     Vector,
     export_step,
     extrude,
     fillet,
+    import_brep,
     import_step,
     insert,
     loft,
@@ -112,20 +116,17 @@ def occt_defect(issue: int, summary: str):
 class TestBooleanSeams(unittest.TestCase):
     """UnifySameDomain after a boolean damages seam-split periodic faces"""
 
-    @occt_defect(1428, "clean() deletes the sphere cap crossed by the seam")
     def test_sphere_minus_box_keeps_all_caps(self):
         caps = Sphere(5) - Box(8, 8, 8)
         self.assertEqual(len(caps.solids()), 6)
         self.assertAlmostEqual(caps.volume, 87.9646, 3)
 
-    @occt_defect(590, "box minus a sphere crossing its seam is invalid")
     def test_box_minus_sphere_dimple(self):
         dimpled = Box(2, 2, 2) - Pos(-1.5) * Sphere(1)
         self.assertTrue(dimpled.is_valid)
         cap_volume = math.pi * 0.5**2 * (3 - 0.5) / 3
         self.assertAlmostEqual(dimpled.volume, 8 - cap_volume, 3)
 
-    @occt_defect(1271, "fusing a bump near the seam of a sphere loses the bump")
     def test_sphere_bump_fuse(self):
         hemisphere = Sphere(
             40, arc_size1=0, arc_size2=90, align=(Align.CENTER, Align.CENTER, Align.MIN)
@@ -138,7 +139,6 @@ class TestBooleanSeams(unittest.TestCase):
         self.assertTrue(bumped.is_valid)
         self.assertGreater(bumped.volume, hemisphere.volume)
 
-    @occt_defect(1123, "a hole through an extruded arc shell is incomplete")
     def test_hole_through_cylindrical_shell(self):
         inner = CenterArc((0, 0), 50, -30, 60)
         outer = CenterArc((0, 0), 60, -30, 60)
@@ -152,7 +152,6 @@ class TestBooleanSeams(unittest.TestCase):
         # the hole is longer than the 10 wall thickness where it crosses the arcs
         self.assertAlmostEqual(shell.volume - holed.volume, 3154.85, 1)
 
-    @occt_defect(1363, "a radial hole through a revolved body is invalid")
     def test_radial_hole_through_revolved_body(self):
         base = revolve(Plane.XZ * Rectangle(6, 20, align=Align.MIN), axis=Axis.Z)
         outer = revolve(
@@ -169,7 +168,6 @@ class TestBooleanSeams(unittest.TestCase):
         self.assertTrue(holed.is_valid)
         self.assertGreater(model.volume - holed.volume, 1)
 
-    @occt_defect(902, "mirroring a revolved part creates ghost geometry")
     def test_mirror_of_revolved_part(self):
         with BuildPart() as part:
             with BuildSketch(Plane.YZ) as profile:
@@ -245,7 +243,7 @@ class TestBooleanClassification(unittest.TestCase):
         groove = make_face(
             Polyline([(0.05, -pitch / 4), (0.05, pitch / 4), (-depth, 0)], close=True)
         )
-        tool = sweep(section_plane * groove, path=path, is_frenet=True)
+        tool = sweep(section_plane * groove, path=path, frame=SweepFrame.FRENET)
         cylinder = Cylinder(
             radius=radius, height=height, align=(Align.CENTER, Align.CENTER, Align.MIN)
         )
@@ -394,6 +392,28 @@ class TestFillet(unittest.TestCase):
         filleted = fillet(edges, 5)
         self.assertTrue(filleted.is_valid)
 
+    def test_result_with_a_blown_vertex_tolerance_is_refused(self):
+        """build123d #1621: OCCT returns this fillet as a valid solid with one
+        vertex tolerance of 0.5 mm, the fillet radius; a few fillets later the
+        kernel segfaults on it. The fillet has to fail instead."""
+        asset = Path(__file__).parent / "assets/fillet_vertex_tolerance_1621.brep.gz"
+        with tempfile.TemporaryDirectory() as folder:
+            brep = Path(folder) / "solid.brep"
+            brep.write_bytes(gzip.decompress(asset.read_bytes()))
+            solid = import_brep(brep)
+        self.assertTrue(solid.is_valid)
+        tolerances = [BRep_Tool.Tolerance_s(v.wrapped) for v in solid.vertices()]
+        self.assertLess(max(tolerances), 1e-3)
+        middle = Vector(7.791961927871284, -4.3, 5.381400872618907)
+        edges = [
+            e for e in solid.edges() if (e.position_at(0.5) - middle).length < 1e-6
+        ]
+        self.assertEqual(len(edges), 1)
+        # At every radius the kernel leaves a vertex tolerance equal to the radius
+        for radius in (0.1, 0.5):
+            with self.assertRaises(ValueError):
+                fillet(edges, radius)
+
     @occt_defect(1011, "a fillet spreads over the whole tangent edge chain")
     def test_single_edge_of_tangent_chain(self):
         with BuildPart() as plate:
@@ -409,11 +429,11 @@ class TestFillet(unittest.TestCase):
 
 
 class TestSweep(unittest.TestCase):
-    @occt_defect(1474, "a sweep with a binormal is invalid on OCCT 8.0.1")
-    def test_sweep_with_binormal(self):
+    @occt_defect(1474, "a sweep with a guide is invalid on OCCT 8.0.1")
+    def test_sweep_with_guide(self):
         path = Line((0, 0, 0), (0, 0, 30))
-        binormal = Line((6, 0, 0), (6, 0, 30))
-        swept = Solid.sweep_multi(Rectangle(6, 6), path, binormal=binormal)
+        guide = Line((6, 0, 0), (6, 0, 30))
+        swept = Solid.sweep_multi(Rectangle(6, 6), path, guide=guide)
         self.assertTrue(swept.is_valid)
         self.assertAlmostEqual(swept.volume, 6 * 6 * 30, 3)
 

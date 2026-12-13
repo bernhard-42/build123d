@@ -49,7 +49,7 @@ from build123d.operations_generic import sweep
 from build123d.operations_generic import fillet
 from build123d.operations_part import extrude
 from build123d.topology import Curve, Edge, Face, Shell, Wire, Vertex
-from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Sewing
+from nanocct.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Sewing
 
 
 class TestEdge(unittest.TestCase):
@@ -251,6 +251,10 @@ class TestEdge(unittest.TestCase):
             line.trim("nowhere", 0.9)
         with self.assertRaisesRegex(TypeError, "end must be a float or VectorLike"):
             line.trim(0.1, object())
+
+    def test_make_line_coincident_points(self):
+        with self.assertRaisesRegex(ValueError, "two different points"):
+            Edge.make_line((1, 0), [1])
 
     def test_make_spline_failure(self):
         builder = MagicMock()

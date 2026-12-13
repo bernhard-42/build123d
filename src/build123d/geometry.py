@@ -29,8 +29,6 @@ license:
 
 from __future__ import annotations
 
-# pylint has trouble with the OCP imports
-# pylint: disable=no-name-in-module, import-error
 # other pylint warning to temp remove:
 #   too-many-arguments, too-many-locals, too-many-public-methods,
 #   too-many-statements, too-many-instance-attributes, too-many-branches
@@ -55,17 +53,21 @@ from typing import (
 )
 
 import numpy as np
-import webcolors  # type: ignore
+import webcolors  # type: ignore[import-untyped]
 from typing_extensions import deprecated
-from OCP.Bnd import Bnd_Box, Bnd_OBB
-from OCP.BRep import BRep_Tool
-from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
-from OCP.BRepGProp import BRepGProp, BRepGProp_Face  # used for mass calculation
-from OCP.BRepTools import BRepTools
-from OCP.Geom import Geom_BoundedSurface, Geom_ElementarySurface, Geom_Line, Geom_Plane
-from OCP.GeomAPI import GeomAPI_IntCS, GeomAPI_IntSS, GeomAPI_ProjectPointOnSurf
-from OCP.gp import (
+from nanocct.Bnd import Bnd_Box, Bnd_OBB
+from nanocct.BRepBndLib import BRepBndLib
+from nanocct.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
+from nanocct.BRepGProp import BRepGProp, BRepGProp_Face  # used for mass calculation
+from nanocct.BRepTools import BRepTools
+from nanocct.Geom import (
+    Geom_BoundedSurface,
+    Geom_ElementarySurface,
+    Geom_Line,
+    Geom_Plane,
+)
+from nanocct.GeomAPI import GeomAPI_IntCS, GeomAPI_IntSS, GeomAPI_ProjectPointOnSurf
+from nanocct.gp import (
     gp_Ax1,
     gp_Ax2,
     gp_Ax3,
@@ -77,22 +79,28 @@ from OCP.gp import (
     gp_Pnt,
     gp_Quaternion,
     gp_Trsf,
-    gp_TrsfForm,
     gp_Vec,
     gp_XYZ,
 )
 
 # properties used to store mass calculation result
-from OCP.GProp import GProp_GProps
-from OCP.Quantity import Quantity_Color, Quantity_ColorRGBA, Quantity_TypeOfColor
-from OCP.TopAbs import TopAbs_ShapeEnum
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS, TopoDS_Edge, TopoDS_Face, TopoDS_Shape, TopoDS_Vertex
+from nanocct.GProp import GProp_GProps
+from nanocct.Quantity import Quantity_Color, Quantity_ColorRGBA, Quantity_TypeOfColor
+from nanocct.TopAbs import TopAbs_ShapeEnum
+from nanocct.TopLoc import TopLoc_Location
+from nanocct.TopoDS import (
+    TopoDS_Edge,
+    TopoDS_Face,
+    TopoDS_Shape,
+    TopoDS_Vertex,
+)
+from nanocct import TopoDS
+from nanocct.BRep import BRep_Tool
 
 from build123d.build_enums import Align, Align2D, Align3D, Extrinsic, Intrinsic
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .topology import Edge, Face, Shape, Vertex
+    from .topology import Edge, Face, Shape, ShapeList, Vertex
 
     _ShapeT = TypeVar("_ShapeT", bound=Shape)
 
@@ -175,7 +183,7 @@ class Vector:
     the returned Vector has the value of 0, 0, 0.
 
     Attributes:
-        wrapped (gp_Vec): the OCP vector object
+        wrapped (gp_Vec): the OCCT vector object
 
     """
 
@@ -578,6 +586,10 @@ class Vector:
         """Return deepcopy of self"""
         return Vector(self.X, self.Y, self.Z)
 
+    def __reduce__(self):
+        """Pickle as the three components"""
+        return (self.__class__, (self.X, self.Y, self.Z))
+
     def to_pnt(self) -> gp_Pnt:
         """Convert to OCCT gp_Pnt object"""
         return gp_Pnt(self.wrapped.XYZ())
@@ -645,7 +657,7 @@ class Vector:
         """Find intersection of vector and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of vector and shape"""
 
     def intersect(self, *args, **kwargs):
@@ -717,7 +729,7 @@ class Axis(metaclass=AxisMeta):
     Attributes:
         position (Vector): the global position of the axis origin
         direction (Vector): the normalized direction vector
-        wrapped (gp_Ax1): the OCP axis object
+        wrapped (gp_Ax1): the OCCT axis object
     """
 
     build123d_type: ClassVar[str] = "Axis"
@@ -784,9 +796,8 @@ class Axis(metaclass=AxisMeta):
             if not (hasattr(edge, "wrapped") and isinstance(edge.wrapped, TopoDS_Edge)):
                 raise ValueError(f"Invalid edge argument: {edge}")
 
-            topods_edge: TopoDS_Edge = edge.wrapped  # type: ignore[annotation-unchecked]
-            curve = BRep_Tool.Curve_s(topods_edge, float(), float())
-            param_min, _ = BRep_Tool.Range_s(topods_edge)
+            topods_edge: TopoDS_Edge = edge.wrapped
+            curve, param_min, _ = BRep_Tool.Curve_s(topods_edge)
             origin_pnt = gp_Pnt()
             tangent_vec = gp_Vec()
             curve.D1(param_min, origin_pnt, tangent_vec)
@@ -815,7 +826,7 @@ class Axis(metaclass=AxisMeta):
 
     @property
     def wrapped(self):
-        """OCP object"""
+        """OCCT object"""
         return self._wrapped
 
     @property
@@ -850,6 +861,10 @@ class Axis(metaclass=AxisMeta):
     def __deepcopy__(self, _memo) -> Axis:
         """Return deepcopy of self"""
         return Axis(self.position, self.direction)
+
+    def __reduce__(self):
+        """Pickle as the origin and the direction"""
+        return (self.__class__, (tuple(self.position), tuple(self.direction)))
 
     def __hash__(self) -> int:
         """Hash of Axis"""
@@ -1032,7 +1047,7 @@ class Axis(metaclass=AxisMeta):
 
     def __and__(
         self, other: Axis | Location | Plane | VectorLike | Shape
-    ) -> Vector | Location | Axis | None:
+    ) -> Vector | Location | Axis | ShapeList | None:
         """intersect vector with other &"""
         return self.intersect(other)
 
@@ -1089,7 +1104,7 @@ class Axis(metaclass=AxisMeta):
         """Find intersection of axis and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of axis and shape"""
 
     def intersect(self, *args, **kwargs):
@@ -1216,6 +1231,20 @@ class BoundBox:
         self.min = Vector(x_min, y_min, z_min)  #: location of minimum corner
         self.max = Vector(x_max, y_max, z_max)  #: location of maximum corner
         self.size = Vector(x_max - x_min, y_max - y_min, z_max - z_min)  #: overall size
+
+    @staticmethod
+    def _restore(extents: tuple[float, ...] | None) -> BoundBox:
+        """A BoundBox of the given minimum and maximum corners, or the empty
+        one for none: how pickle and copy rebuild a box"""
+        box = Bnd_Box()
+        if extents is not None:
+            box.Update(*extents)
+        return BoundBox(box)
+
+    def __reduce__(self):
+        """Pickle as the two corners, which include any gap the OCCT box had"""
+        extents = None if self.wrapped is None else (*self.min, *self.max)
+        return (BoundBox._restore, (extents,))
 
     @property
     def measure(self) -> float:
@@ -1474,7 +1503,7 @@ class Color:
     Color object based on OCCT Quantity_ColorRGBA.
 
     Attributes:
-        wrapped (Quantity_ColorRGBA): the OCP color object
+        wrapped (Quantity_ColorRGBA): the OCCT color object
     """
 
     @overload
@@ -1564,7 +1593,7 @@ class Color:
                         name = name.strip()
                         if "#" in name:
                             # extract alpha from hex string
-                            hex_a = format(int(alpha * 255), "x")
+                            hex_a = ""
                             if len(name) == 5:
                                 hex_a = name[4] * 2
                                 name = name[:4]
@@ -1600,7 +1629,7 @@ class Color:
 
         if name:
             color_format = (name, alpha)
-        elif color_code:
+        elif color_code is not None:
             color_format = (color_code, alpha)
         else:
             color_format = (red, green, blue, alpha)
@@ -1640,6 +1669,10 @@ class Color:
     def __deepcopy__(self, _memo) -> Color:
         """Return deepcopy of self"""
         return Color(*tuple(self))
+
+    def __reduce__(self):
+        """Pickle as red, green, blue and alpha"""
+        return (self.__class__, tuple(self))
 
     def __eq__(self, other: object) -> bool:
         """Colors equal operator ==: the same red, green, blue and alpha"""
@@ -1733,7 +1766,7 @@ class Color:
         hues = np.linspace(
             starting_hue, starting_hue + 1.0, color_count, endpoint=False
         )
-        colors = [
+        colors: list[Color] = [
             cls(*colorsys.hls_to_rgb(h % 1.0, 0.55, 0.9), a)
             for h, a in zip(hues, alphas)
         ]
@@ -1760,7 +1793,7 @@ class Color:
                     raise ValueError(
                         f"{name!r} is not defined as a named color in CSS3 or OCCT/X11"
                     ) from exc
-                return (color.Red(), color.Green(), color.Blue())
+                return color.Values(Quantity_TypeOfColor.Quantity_TOC_sRGB)
         else:
             triplet = webcolors.hex_to_rgb(name)
         return tuple(i / 255 for i in tuple(triplet))
@@ -1776,7 +1809,7 @@ ColorLike: TypeAlias = (
     | int  # hex, ex: 0xff0000
     | tuple[int, int]  # hex + alpha, ex: (0xff0000, 0x80)
     | Color
-    | Quantity_ColorRGBA  # OCP color
+    | Quantity_ColorRGBA  # OCCT color
 )
 
 
@@ -1850,7 +1883,7 @@ class Location:
     in build123d.
 
     Attributes:
-        wrapped (TopLoc_Location): the OCP location object
+        wrapped (TopLoc_Location): the OCCT location object
 
     """
 
@@ -1897,18 +1930,20 @@ class Location:
 
     @overload
     def __init__(
-        self, position: VectorLike, orientation: RotationLike | None = None
+        self, position: VectorLike, orientation: VectorLike | None = None
     ) -> None:
-        """Location from position and optional orientation (see Rotation class)"""
+        """Location from position and optional orientation, the angles about
+        each axis in degrees (see Rotation class)"""
 
     @overload
     def __init__(
         self,
         position: VectorLike,
-        orientation: RotationLike,
+        orientation: VectorLike,
         ordering: Extrinsic | Intrinsic,
     ) -> None:
-        """Location from position and optional orientation (see Rotation class).
+        """Location from position and orientation, the angles about each axis
+        in degrees (see Rotation class).
         Orientation determined by optional ordering, defaults to Intrinsic.XYZ
         """
 
@@ -1963,17 +1998,17 @@ class Location:
             elif gp_trsf is None and isinstance(args[0], gp_Trsf):
                 gp_trsf = args[0]
             elif isinstance(args[0], (Vector, Iterable)):
-                position = Vector(args[0])  # type: ignore
+                position = Vector(args[0])  # type: ignore[arg-type]
                 if len(args) > 1:
                     if isinstance(args[1], (Vector, Iterable)):
-                        orientation = Vector(args[1])  # type: ignore
+                        orientation = Vector(args[1])  # type: ignore[arg-type]
                     elif isinstance(args[1], (int, float)):
                         angle = args[1]
                 if len(args) > 2:
                     if isinstance(args[1], (Vector, Iterable)) and isinstance(
                         args[2], (int, float)
                     ):
-                        direction = Vector(args[1])  # type: ignore
+                        direction = Vector(args[1])  # type: ignore[arg-type]
                         angle = args[2]
                     elif isinstance(args[2], (Intrinsic, Extrinsic)):
                         ordering = args[2]
@@ -2028,7 +2063,7 @@ class Location:
 
     @property
     def wrapped(self) -> TopLoc_Location:
-        """OCP object"""
+        """OCCT object"""
         return self._wrapped
 
     @property
@@ -2206,7 +2241,7 @@ class Location:
 
     def __and__(
         self, other: Axis | Location | Plane | VectorLike | Shape
-    ) -> Vector | Location | None:
+    ) -> Vector | Location | ShapeList | None:
         """intersect axis with other &"""
         return self.intersect(other)
 
@@ -2291,7 +2326,7 @@ class Location:
         """Find intersection of location and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of location and shape"""
 
     def intersect(self, *args, **kwargs):
@@ -2350,7 +2385,7 @@ class OrientedBoundBox:
 
     @property
     def wrapped(self):
-        """OCP object"""
+        """OCCT object"""
         return self._wrapped
 
     @property
@@ -2747,7 +2782,7 @@ class Matrix:
     since this is a transform matrix.
 
     Attributes:
-        wrapped (gp_GTrsf): the OCP transformation function
+        wrapped (gp_GTrsf): the OCCT transformation function
     """
 
     @overload
@@ -2823,7 +2858,7 @@ class Matrix:
                     for j, value in enumerate(row):
                         trsf.SetValue(i + 1, j + 1, value)
 
-        self.wrapped = trsf  #: the OCP transformation function
+        self.wrapped = trsf  #: the OCCT transformation function
 
     @staticmethod
     def _is_similarity(rows: list[list[float]]) -> bool:
@@ -2938,23 +2973,16 @@ class Matrix:
 
     def __copy__(self) -> Matrix:
         """Return copy of self"""
-        return Matrix(self._copied_trsf())
+        return Matrix(gp_GTrsf(self.wrapped))
 
     def __deepcopy__(self, _memo) -> Matrix:
         """Return deepcopy of self"""
-        return Matrix(self._copied_trsf())
+        return Matrix(gp_GTrsf(self.wrapped))
 
-    def _copied_trsf(self) -> gp_GTrsf:
-        """An independent copy of the OCP transform
-
-        ``gp_GTrsf`` has no copy constructor in OCP. A similarity is copied
-        through its ``gp_Trsf``, which keeps OCCT's record of its form and
-        scale; a general affine transform, which ``Trsf()`` refuses, is copied
-        from its matrix and translation, which hold everything it has.
-        """
-        if self.wrapped.Form() != gp_TrsfForm.gp_Other:
-            return gp_GTrsf(self.wrapped.Trsf())
-        return gp_GTrsf(self.wrapped.VectorialPart(), self.wrapped.TranslationPart())
+    def __reduce__(self):
+        """Pickle as the three rows of the transformation"""
+        rows = [[self[row, col] for col in range(4)] for row in range(3)]
+        return (self.__class__, (rows,))
 
     def __getitem__(self, row_col: tuple[int, int]) -> float:
         """Provide Matrix[r, c] syntax for accessing individual values. The row
@@ -3104,7 +3132,7 @@ class Plane(metaclass=PlaneMeta):
         z_dir (Vector): z direction
         forward_transform (Matrix): forward location transformation matrix
         reverse_transform (Matrix): reverse location transformation matrix
-        wrapped (gp_Pln): the OCP plane object
+        wrapped (gp_Pln): the OCCT plane object
 
     Raises:
         ValueError: z_dir must be non null
@@ -3352,7 +3380,7 @@ class Plane(metaclass=PlaneMeta):
 
     @property
     def wrapped(self) -> gp_Pln:
-        """The OCP object"""
+        """The OCCT object"""
         return self._wrapped
 
     @staticmethod
@@ -3378,6 +3406,13 @@ class Plane(metaclass=PlaneMeta):
     def __deepcopy__(self, _memo) -> Plane:
         """Return deepcopy of self"""
         return Plane(gp_Pln(self.wrapped.Position()))
+
+    def __reduce__(self):
+        """Pickle as the origin and the x and z directions"""
+        return (
+            self.__class__,
+            (tuple(self.origin), tuple(self.x_dir), tuple(self.z_dir)),
+        )
 
     def __eq__(self, other: object):
         """Are planes equal operator =="""
@@ -3823,7 +3858,7 @@ class Plane(metaclass=PlaneMeta):
         """Find intersection of plane and plane"""
 
     @overload
-    def intersect(self, shape: Shape) -> Shape | None:
+    def intersect(self, shape: Shape) -> ShapeList:
         """Find intersection of plane and shape"""
 
     def intersect(self, *args, **kwargs):
@@ -3912,9 +3947,7 @@ def all_location_like(items: Iterable[Any]) -> list[Location | Plane]:
     items = list(items)
 
     if wrong_types := set(
-        cast(Type[Any], type(item))
-        for item in items
-        if not isinstance(item, Location | Plane)
+        type(item) for item in items if not isinstance(item, Location | Plane)
     ):
         raise NotAllLocationLikeError(wrong_types)
     return items

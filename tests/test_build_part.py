@@ -28,7 +28,7 @@ license:
 
 import unittest
 from abc import ABC, abstractmethod
-from math import pi, sin, sqrt
+from math import pi, radians, sin, sqrt, tan
 from unittest.mock import MagicMock, patch, PropertyMock
 
 from build123d import *
@@ -458,6 +458,17 @@ class TestCounterBoreHole(unittest.TestCase):
 
         self.assertAlmostEqual(test.part.volume, 1000 - 4 * 10 * pi, 5)
 
+    def test_point_angle(self):
+        with BuildPart() as test:
+            Box(10, 10, 10)
+            with Locations(test.faces().filter_by(Axis.Z)[-1].center()):
+                CounterBoreHole(2, 3, 1, 5, point_angle=90)
+        # a 90 degree point on a radius 2 hole is a cone of height 2
+        point = pi * 2**2 * 2 / 3
+        self.assertAlmostEqual(test.part.volume, 1000 - 4 * 4 * pi - 9 * pi - point, 5)
+        cone = test.faces().filter_by(GeomType.CONE)[0]
+        self.assertAlmostEqual(cone.bounding_box().min.Z, -2, 5)
+
 
 class TestCounterSinkHole(unittest.TestCase):
     def test_fixed_depth(self):
@@ -483,6 +494,16 @@ class TestCounterSinkHole(unittest.TestCase):
             CounterSinkHole(2, 4)
 
         self.assertAlmostEqual(test.part.volume, 1000 - 4 * 10 * pi, 5)
+
+    def test_point_angle(self):
+        volumes = []
+        for point_angle in (None, 90):
+            with BuildPart() as test:
+                Box(10, 10, 10)
+                with Locations(test.faces().filter_by(Axis.Z)[-1].center()):
+                    CounterSinkHole(2, 4, 5, point_angle=point_angle)
+            volumes.append(test.part.volume)
+        self.assertAlmostEqual(volumes[0] - volumes[1], pi * 2**2 * 2 / 3, 5)
 
 
 class TestCylinder(unittest.TestCase):
@@ -520,6 +541,60 @@ class TestExtrude(unittest.TestCase):
                 Rectangle(1, 1)
             extrude(until=Until.NEXT)
         self.assertAlmostEqual(test.part.volume, 10**3 - 8**3 + 1**2 * 8, 5)
+
+    def test_extrude_through_all(self):
+        # A through slot stays through when the thickness changes
+        for thickness in (5, 12):
+            with BuildPart() as plate:
+                Box(100, 60, thickness)
+                with BuildSketch(plate.faces().sort_by(Axis.Z)[-1]):
+                    Rectangle(30, 8)
+                extrude(until=Until.THROUGH_ALL, dir=(0, 0, -1), mode=Mode.SUBTRACT)
+            self.assertAlmostEqual(
+                plate.part.volume, (100 * 60 - 30 * 8) * thickness, 5
+            )
+
+        # A tilted profile: its trailing edge reaches the far side of the target
+        plate = Box(40, 40, 10)
+        tilted = Plane((0, 0, 8), z_dir=(0, 1, 1)) * Rectangle(6, 6)
+        cut = extrude(tilted, dir=(0, 0, -1), until=Until.THROUGH_ALL, target=plate)
+        self.assertAlmostEqual(
+            cut.faces().sort_by(Axis.Z)[0].bounding_box().max.Z, -5, 5
+        )
+        self.assertAlmostEqual(cut.bounding_box().max.Z, tilted.bounding_box().max.Z, 5)
+
+        # From inside the part, both ways
+        with BuildPart() as block:
+            Box(20, 20, 20)
+            with BuildSketch(Plane.XY.offset(3)):
+                Circle(2)
+            extrude(until=Until.THROUGH_ALL, both=True, mode=Mode.SUBTRACT)
+        self.assertAlmostEqual(block.part.volume, 20**3 - pi * 2**2 * 20, 3)
+
+    def test_extrude_through_all_nothing_ahead(self):
+        # A sketch on a face looks out of the part: nothing lies that way
+        with BuildPart() as plate:
+            Box(10, 10, 10)
+            with BuildSketch(plate.faces().sort_by(Axis.Z)[-1]):
+                Rectangle(2, 2)
+            with self.assertWarnsRegex(UserWarning, "Nothing extruded"):
+                nothing = extrude(until=Until.THROUGH_ALL, mode=Mode.SUBTRACT)
+        self.assertFalse(nothing)
+        self.assertAlmostEqual(plate.part.volume, 10**3, 5)
+
+        # With both, the direction into the part is enough
+        with BuildPart() as plate:
+            Box(10, 10, 10)
+            with BuildSketch(plate.faces().sort_by(Axis.Z)[-1]):
+                Rectangle(2, 2)
+            extrude(until=Until.THROUGH_ALL, both=True, mode=Mode.SUBTRACT)
+        self.assertAlmostEqual(plate.part.volume, 10**3 - 2 * 2 * 10, 5)
+
+        # Not a surface to stop at
+        with self.assertRaises(ValueError):
+            Solid.extrude_until(
+                Face.make_rect(1, 1), Box(1, 1, 1), (0, 0, 1), Until.THROUGH_ALL
+            )
 
     def test_extrude_until2(self):
         target = Box(10, 5, 5) - Pos(X=2.5) * Cylinder(0.5, 5)
@@ -854,6 +929,29 @@ class TestHole(unittest.TestCase):
         self.assertLessEqual(hole_bbox.min.Z, 95)
         self.assertGreaterEqual(hole_bbox.max.Z, 105)
         self.assertEqual(len(test.part.solids()), 1)
+
+    def test_point_angle(self):
+        with BuildPart() as test:
+            Box(10, 10, 10)
+            with Locations(test.faces().filter_by(Axis.Z)[-1].center()):
+                Hole(2, 5, point_angle=118)
+        point = pi * 2**2 * (2 / tan(radians(59))) / 3
+        self.assertAlmostEqual(test.part.volume, 1000 - 4 * 5 * pi - point, 5)
+        # the depth is to the end of the full diameter, the tip below it
+        cone = test.faces().filter_by(GeomType.CONE)[0]
+        self.assertAlmostEqual(cone.bounding_box().max.Z, 0, 5)
+        self.assertAlmostEqual(cone.bounding_box().min.Z, -2 / tan(radians(59)), 5)
+
+    def test_point_angle_errors(self):
+        with self.assertRaises(ValueError):
+            with BuildPart():
+                Box(10, 10, 10)
+                Hole(2, point_angle=118)
+        for point_angle in (0, 180):
+            with self.assertRaises(ValueError):
+                with BuildPart():
+                    Box(10, 10, 10)
+                    Hole(2, 5, point_angle=point_angle)
 
 
 class TestLoft(unittest.TestCase):

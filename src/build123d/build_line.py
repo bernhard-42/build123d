@@ -28,10 +28,10 @@ license:
 
 from __future__ import annotations
 
-from typing import ClassVar, cast
+from typing import ClassVar, NoReturn, cast
 
 from build123d.build_common import Builder
-from build123d.build_enums import Mode
+from build123d.build_enums import Mode, Select
 from build123d.geometry import Location, Plane
 from build123d.topology import Curve, Edge, Face
 
@@ -102,19 +102,19 @@ class BuildLine(Builder[Curve]):
         """Set the current line"""
         self._line = value
 
-    def faces(self, *args):
+    def faces(self, select: Select = Select.ALL) -> NoReturn:
         """faces() not implemented"""
         raise NotImplementedError("faces() doesn't apply to BuildLine")
 
-    def face(self, *args):
+    def face(self, select: Select = Select.ALL) -> NoReturn:
         """face() not implemented"""
         raise NotImplementedError("face() doesn't apply to BuildLine")
 
-    def solids(self, *args):
+    def solids(self, select: Select = Select.ALL) -> NoReturn:
         """solids() not implemented"""
         raise NotImplementedError("solids() doesn't apply to BuildLine")
 
-    def solid(self, *args):
+    def solid(self, select: Select = Select.ALL) -> NoReturn:
         """solid() not implemented"""
         raise NotImplementedError("solid() doesn't apply to BuildLine")
 

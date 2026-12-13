@@ -31,7 +31,6 @@ from __future__ import annotations
 from collections.abc import Iterable
 from math import copysign, cos, degrees, pi, radians, sin, tan
 from os import PathLike
-from typing import cast
 
 import trianglesolver
 from typing_extensions import deprecated
@@ -108,6 +107,7 @@ class Circle(BaseSketchObject):
     Args:
         radius (float): circle radius
         arc_size (float, optional): angular size of sector. Defaults to 360.
+        rotation (float, optional): angle to rotate object. Defaults to 0
         align (Align | tuple[Align, Align], optional): align MIN, CENTER, or MAX of object.
             Defaults to (Align.CENTER, Align.CENTER)
         mode (Mode, optional): combination mode. Defaults to Mode.ADD
@@ -119,6 +119,7 @@ class Circle(BaseSketchObject):
         self,
         radius: float,
         arc_size: float = 360.0,
+        rotation: float = 0,
         align: Align | tuple[Align, Align] | None = (Align.CENTER, Align.CENTER),
         mode: Mode = Mode.ADD,
     ):
@@ -132,7 +133,7 @@ class Circle(BaseSketchObject):
             if arc_size == 360.0
             else Face.revolve(Edge.make_line((radius, 0), (0, 0)), arc_size, Axis.Z)
         )
-        super().__init__(face, 0, self.align, mode)
+        super().__init__(face, rotation, self.align, mode)
 
 
 class Ellipse(BaseSketchObject):
@@ -196,7 +197,7 @@ class Polygon(BaseSketchObject):
         mode: Mode = Mode.ADD,
     ):
 
-        flattened_pts = flatten_sequence(*pts)
+        flattened_pts = flatten_sequence(*pts, points=True)
         self.pts = flattened_pts
         self.align = tuplify(align, 2)
 
@@ -500,7 +501,7 @@ class SlotCenterToCenter(BaseSketchObject):
                 ).offset_2d(height / 2)
             )
         else:
-            face = cast(Face, Circle(height / 2, mode=mode).face())
+            face = Circle(height / 2, mode=mode).face()
 
         super().__init__(face, rotation, None, mode)
 
@@ -547,7 +548,7 @@ class SlotOverall(BaseSketchObject):
                 ).offset_2d(height / 2)
             )
         else:
-            face = cast(Face, Circle(width / 2, mode=mode).face())
+            face = Circle(width / 2, mode=mode).face()
 
         super().__init__(face, rotation, align, mode)
 

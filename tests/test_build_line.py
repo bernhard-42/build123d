@@ -171,6 +171,12 @@ class BuildLineTests(unittest.TestCase):
         self.assertAlmostEqual(p1, p2, 5)
         self.assertAlmostEqual(l3.tangent_at(p1), l4.tangent_at(p2), 5)
 
+        # A Curve, such as BuildLine's line, works as a Wire of its edges does
+        arcs = [CenterArc((6, 0), 2, 0, 90), CenterArc((6, 0), 2, 90, 90)]
+        to_wire = DoubleTangentArc((0, 0), (0, 1), Wire(arcs))
+        to_curve = DoubleTangentArc((0, 0), (0, 1), Curve(arcs))
+        self.assertAlmostEqual(to_curve @ 1, to_wire @ 1, 5)
+
         with BuildLine() as test:
             l5 = Polyline((20, -10), (10, 0), (20, 10))
             l6 = DoubleTangentArc((0, 0), (1, 0), l5, keep=Keep.BOTTOM)
@@ -688,6 +694,39 @@ class BuildLineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             JernArc((1, 0), (0, 1), 1, (5, 0))
 
+    def test_jern_arc_limit_direction(self):
+        # The limit crosses both candidate circles; the default is the shorter arc
+        limit = Axis((0, 0.25), (1, 1))
+        ccw_end = ((3 + sqrt(23)) / 8, (5 + sqrt(23)) / 8, 0)
+        cw_end = ((-5 - sqrt(7)) / 8, (-3 - sqrt(7)) / 8, 0)
+
+        shortest = JernArc((0, 0), (1, 0), 1, limit)
+        ccw = JernArc((0, 0), (1, 0), 1, limit, AngularDirection.COUNTER_CLOCKWISE)
+        cw = JernArc((0, 0), (1, 0), 1, limit, AngularDirection.CLOCKWISE)
+
+        self.assertAlmostEqual(shortest @ 1, ccw_end, 5)
+        self.assertAlmostEqual(ccw @ 1, ccw_end, 5)
+        self.assertAlmostEqual(ccw.center_point, (0, 1, 0), 5)
+        self.assertAlmostEqual(cw @ 1, cw_end, 5)
+        self.assertAlmostEqual(cw.center_point, (0, -1, 0), 5)
+        self.assertAlmostEqual(cw % 0, (1, 0, 0), 5)
+        self.assertGreater(cw.length, ccw.length)
+
+        # The direction is as seen on the builder's plane
+        with BuildLine(Plane.XZ) as xz_builder:
+            JernArc((0, 0), (1, 0), 1, limit, AngularDirection.CLOCKWISE)
+        self.assertAlmostEqual(xz_builder.line @ 1, (cw_end[0], 0, cw_end[1]), 5)
+
+    def test_jern_arc_limit_direction_errors(self):
+        # Only the counter clockwise arc reaches this limit
+        with self.assertRaisesRegex(ValueError, "doesn't intersect"):
+            JernArc(
+                (0, 0), (1, 0), 1, Axis((0, 1.5), (1, 0)), AngularDirection.CLOCKWISE
+            )
+        # The sign of a numeric size already sets the direction
+        with self.assertRaisesRegex(ValueError, "only be used with an arc limit"):
+            JernArc((0, 0), (1, 0), 1, 90, AngularDirection.CLOCKWISE)
+
     def test_jern_arc_negative_full_turn_direction(self):
         arc = JernArc((0, 0), (1, 0), 1, -360)
         self.assertAlmostEqual(arc.tangent_at(0), (1, 0, 0), 5)
@@ -893,6 +932,25 @@ class BuildLineTests(unittest.TestCase):
         self.assertEqual(len(test.edges()), 4)
         self.assertAlmostEqual(test.wires()[0].length, 4)
         self.assertTrue(isinstance(p1, Wire))
+
+    def test_list_points(self):
+        """Points given as lists match points given as tuples"""
+        tuple_pts = [(0, -5), (2, 0), (0, 5)]
+        list_pts = [list(pnt) for pnt in tuple_pts]
+        for obj_type in [Bezier, Polyline, Spline, ThreePointArc]:
+            with self.subTest(obj_type=obj_type.__name__):
+                expected = obj_type(*tuple_pts)
+                for actual in [obj_type(*list_pts), obj_type(list_pts)]:
+                    self.assertAlmostEqual(actual.length, expected.length, 5)
+                    self.assertAlmostEqual(actual @ 1, expected @ 1, 5)
+        self.assertAlmostEqual(Line([0, 0], [1, 1]).length, sqrt(2), 5)
+
+    def test_bare_number_points(self):
+        """A number on its own is not a point"""
+        for obj_type in [Bezier, Line, Polyline, Spline]:
+            with self.subTest(obj_type=obj_type.__name__):
+                with self.assertRaisesRegex(ValueError, "is not a point"):
+                    obj_type(-5, 5)
 
     def test_polyline_with_list(self):
         """Test edge generation and close"""

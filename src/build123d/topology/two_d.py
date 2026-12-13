@@ -56,6 +56,7 @@ license:
 from __future__ import annotations
 
 import copy
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from math import degrees
@@ -63,24 +64,23 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from typing import cast as tcast
 from typing import overload
 
-import OCP.TopAbs as ta
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
-from OCP.BRepClass import BRepClass_FaceClassifier
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.BRepFeat import BRepFeat_SplitShape
-from OCP.BRepFill import BRepFill
-from OCP.BRepGProp import BRepGProp, BRepGProp_Face
-from OCP.BRepLProp import BRepLProp_SLProps
-from OCP.BRepIntCurveSurface import BRepIntCurveSurface_Inter
-from OCP.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Skin
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling, BRepOffsetAPI_MakePipeShell
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
-from OCP.BRepTools import BRepTools, BRepTools_ReShape
-from OCP.gce import gce_MakeLin
-from OCP.Geom import (
+import nanocct.TopAbs as ta
+from nanocct.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from nanocct.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Section
+from nanocct.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
+from nanocct.BRepClass import BRepClass_FaceClassifier
+from nanocct.BRepExtrema import BRepExtrema_DistShapeShape
+from nanocct.BRepFeat import BRepFeat_SplitShape
+from nanocct.BRepFill import BRepFill
+from nanocct.BRepGProp import BRepGProp, BRepGProp_Face
+from nanocct.BRepLProp import BRepLProp_SLProps
+from nanocct.BRepIntCurveSurface import BRepIntCurveSurface_Inter
+from nanocct.BRepOffset import BRepOffset_MakeOffset, BRepOffset_Skin
+from nanocct.BRepOffsetAPI import BRepOffsetAPI_MakeFilling, BRepOffsetAPI_MakePipeShell
+from nanocct.BRepPrimAPI import BRepPrimAPI_MakeRevol
+from nanocct.BRepTools import BRepTools, BRepTools_ReShape
+from nanocct.gce import gce_MakeLin
+from nanocct.Geom import (
     Geom_BezierSurface,
     Geom_BSplineCurve,
     Geom_OffsetSurface,
@@ -88,49 +88,47 @@ from OCP.Geom import (
     Geom_Surface,
     Geom_TrimmedCurve,
 )
-from OCP.GeomAbs import (
+from nanocct.GeomAbs import (
     GeomAbs_C0,
     GeomAbs_CurveType,
     GeomAbs_G1,
     GeomAbs_G2,
     GeomAbs_Intersection,
 )
-from OCP.GeomAdaptor import GeomAdaptor_Surface
-from OCP.GeomAPI import (
+from nanocct.GeomAdaptor import GeomAdaptor_Surface
+from nanocct.GeomAPI import (
     GeomAPI_PointsToBSplineSurface,
     GeomAPI_ProjectPointOnSurf,
 )
-from OCP.GeomLib import GeomLib_IsPlanarSurface
-from OCP.gp import gp_Ax1, gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
-from OCP.GProp import GProp_GProps
-from OCP.Precision import Precision
-from OCP.ShapeAnalysis import ShapeAnalysis_Edge, ShapeAnalysis_Surface
-from OCP.ShapeFix import ShapeFix_Solid
-from OCP.Standard import (
+from nanocct.GeomLib import GeomLib_IsPlanarSurface
+from nanocct.gp import gp_Ax1, gp_Ax2, gp_Ax3, gp_Dir, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Vec
+from nanocct.GProp import GProp_GProps
+from nanocct.Precision import Precision
+from nanocct.ShapeAnalysis import ShapeAnalysis_Edge, ShapeAnalysis_Surface
+from nanocct.ShapeFix import ShapeFix_Solid
+from nanocct.Standard import (
     Standard_ConstructionError,
     Standard_Failure,
     Standard_NoSuchObject,
 )
-from OCP.StdFail import StdFail_NotDone
-from OCP.collections import (
-    Array1_double,
-    Array1_gp_Pnt,
-    Array1_int,
-    HArray2_double,
-    HArray2_gp_Pnt,
-    List_TopoDS_Shape,
-    Sequence_TopoDS_Shape,
+from nanocct.StdFail import StdFail_NotDone
+from nanocct.NCollection import (
+    NCollection_Array1,
+    NCollection_HArray2,
+    NCollection_List,
+    NCollection_Sequence,
 )
-from OCP.TopAbs import TopAbs_Orientation, TopAbs_State
-from OCP.TopoDS import (
-    TopoDS,
+from nanocct.TopAbs import TopAbs_Orientation, TopAbs_State
+from nanocct.TopoDS import (
     TopoDS_Edge,
     TopoDS_Face,
     TopoDS_Shape,
     TopoDS_Shell,
     TopoDS_Solid,
 )
-from OCP.TopLoc import TopLoc_Location
+from nanocct import TopoDS
+from nanocct.TopLoc import TopLoc_Location
+from nanocct.BRep import BRep_Tool
 from ocp_gordon import interpolate_curve_network
 from typing_extensions import Self, deprecated
 
@@ -142,6 +140,7 @@ from build123d.build_enums import (
     Hit,
     Keep,
     Kind,
+    SweepFrame,
     Transition,
     Unit,
 )
@@ -297,8 +296,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
         except (
             TypeError,
             ValueError,
-            RuntimeError,
-            Standard_ConstructionError,
+            RuntimeError,  # includes kernel failures
         ) as exc:
             raise ValueError(
                 "Unable to sew faces into a single connected Shell - faces must "
@@ -377,8 +375,8 @@ class Mixin2D(ABC, Shape[TOPODS]):
 
         """
 
-        def get(los: List_TopoDS_Shape) -> list:
-            """Return objects from List_TopoDS_Shape as list"""
+        def get(los: NCollection_List[TopoDS_Shape]) -> list:
+            """Return objects from a kernel list as a Python list"""
             shapes = []
             for _ in range(los.Size()):
                 first = los.First()
@@ -430,7 +428,7 @@ class Mixin2D(ABC, Shape[TOPODS]):
         # Process the perimeter
         if not perimeter.is_closed:
             raise ValueError("perimeter must be a closed Wire or Edge")
-        perimeter_edges = Sequence_TopoDS_Shape()
+        perimeter_edges = NCollection_Sequence[TopoDS_Shape]()
         seams = [seam for face in self.faces() for seam in face.seams]
         for perimeter_edge in perimeter.edges():
             if not perimeter_edge:
@@ -1188,7 +1186,11 @@ class Face(Mixin2D[TopoDS_Face]):
 
     @property
     def center_location(self) -> Location:
-        """Location at the center of face"""
+        """Location at the middle of the face's surface parameters, z along
+        the normal there.
+
+        On a flat face that is not symmetrical this is not :meth:`center`,
+        and it can lie off the face: in the notch of an L shape, for one."""
         self._needs_geometry("center")
         origin = self.position_at(0.5, 0.5)
         return Plane(origin, z_dir=self.normal_at(origin)).location
@@ -1496,16 +1498,17 @@ class Face(Mixin2D[TopoDS_Face]):
     @classmethod
     def make_bezier_surface(
         cls,
-        points: list[list[VectorLike]],
-        weights: list[list[float]] | None = None,
+        points: Sequence[Sequence[VectorLike]],
+        weights: Sequence[Sequence[float]] | None = None,
     ) -> Face:
         """make_bezier_surface
 
         Construct a Bézier surface from the provided 2d array of points.
 
         Args:
-            points (list[list[VectorLike]]): a 2D list of control points
-            weights (list[list[float]], optional): control point weights. Defaults to None.
+            points (Sequence[Sequence[VectorLike]]): a 2D list of control points
+            weights (Sequence[Sequence[float]], optional): control point weights.
+                Defaults to None.
 
         Raises:
             ValueError: Too few control points
@@ -1526,13 +1529,13 @@ class Face(Mixin2D[TopoDS_Face]):
         ):
             raise ValueError("A weight must be provided for each control point")
 
-        points_ = HArray2_gp_Pnt(1, len(points), 1, len(points[0]))
+        points_ = NCollection_HArray2[gp_Pnt](1, len(points), 1, len(points[0]))
         for i, row_points in enumerate(points):
             for j, point in enumerate(row_points):
                 points_.SetValue(i + 1, j + 1, Vector(point).to_pnt())
 
         if weights:
-            weights_ = HArray2_double(1, len(weights), 1, len(weights[0]))
+            weights_ = NCollection_HArray2[float](1, len(weights), 1, len(weights[0]))
             for i, row_weights in enumerate(weights):
                 for j, weight in enumerate(row_weights):
                     weights_.SetValue(i + 1, j + 1, float(weight))
@@ -1576,15 +1579,15 @@ class Face(Mixin2D[TopoDS_Face]):
         def create_zero_length_bspline_curve(
             point: gp_Pnt, degree: int = 1
         ) -> Geom_BSplineCurve:
-            control_points = Array1_gp_Pnt(1, 2)
+            control_points = NCollection_Array1[gp_Pnt](1, 2)
             control_points.SetValue(1, point)
             control_points.SetValue(2, point)
 
-            knots = Array1_double(1, 2)
+            knots = NCollection_Array1[float](1, 2)
             knots.SetValue(1, 0.0)
             knots.SetValue(2, 1.0)
 
-            multiplicities = Array1_int(1, 2)
+            multiplicities = NCollection_Array1[int](1, 2)
             multiplicities.SetValue(1, degree + 1)
             multiplicities.SetValue(2, degree + 1)
 
@@ -1603,7 +1606,7 @@ class Face(Mixin2D[TopoDS_Face]):
                 raise ValueError("input Edge cannot be empty")
 
             adaptor = BRepAdaptor_Curve(shape.wrapped)
-            curve = BRep_Tool.Curve_s(shape.wrapped, 0, 1)
+            curve = BRep_Tool.Curve_s(shape.wrapped)[0]
             if not (
                 (adaptor.IsPeriodic() and adaptor.IsClosed())
                 or adaptor.GetType() == GeomAbs_CurveType.GeomAbs_BSplineCurve
@@ -1795,7 +1798,7 @@ class Face(Mixin2D[TopoDS_Face]):
     @classmethod
     def make_surface_from_array_of_points(
         cls,
-        points: list[list[VectorLike]],
+        points: Sequence[Sequence[VectorLike]],
         tol: float = 1e-2,
         smoothing: tuple[float, float, float] | None = None,
         min_deg: int = 1,
@@ -1810,8 +1813,8 @@ class Face(Mixin2D[TopoDS_Face]):
         of the parameter space of the face.
 
         Args:
-            points (list[list[VectorLike]]): a 2D list of points, first dimension is V
-                parameters second is U parameters.
+            points (Sequence[Sequence[VectorLike]]): a 2D list of points, first
+                dimension is V parameters second is U parameters.
             tol (float, optional): tolerance of the algorithm. Defaults to 1e-2.
             smoothing (Tuple[float, float, float], optional): optional tuple of
                 3 weights use for variational smoothing. Defaults to None.
@@ -1827,7 +1830,7 @@ class Face(Mixin2D[TopoDS_Face]):
         Returns:
             Face: a potentially non-planar face defined by points
         """
-        points_ = HArray2_gp_Pnt(1, len(points), 1, len(points[0]))
+        points_ = NCollection_HArray2[gp_Pnt](1, len(points), 1, len(points[0]))
 
         for i, point_row in enumerate(points):
             for j, point in enumerate(point_row):
@@ -1863,11 +1866,11 @@ class Face(Mixin2D[TopoDS_Face]):
     @classmethod
     def make_surface_from_curves(
         cls, wire1: Wire, wire2: Wire
-    ) -> Face:  # pragma: no cover
+    ) -> Shell:  # pragma: no cover
         ...
 
     @classmethod
-    def make_surface_from_curves(cls, *args, **kwargs) -> Face:
+    def make_surface_from_curves(cls, *args, **kwargs) -> Face | Shell:
         """make_surface_from_curves
 
         Create a ruled surface out of two edges or two wires. If wires are used then
@@ -1878,7 +1881,8 @@ class Face(Mixin2D[TopoDS_Face]):
             curve2 (Union[Edge,Wire]): opposite side of surface
 
         Returns:
-            Face: potentially non planar surface
+            Face | Shell: potentially non planar surface, a Shell when made
+            from two wires
         """
         curve1, curve2 = None, None
         if args:
@@ -1976,12 +1980,7 @@ class Face(Mixin2D[TopoDS_Face]):
         try:
             patch.Build()
             result = cls(TopoDS.Face(patch.Shape()))
-        except (
-            Standard_Failure,
-            StdFail_NotDone,
-            Standard_NoSuchObject,
-            Standard_ConstructionError,
-        ) as err:
+        except Standard_Failure as err:
             raise RuntimeError(
                 "Error building non-planar face with provided constraints"
             ) from err
@@ -2065,7 +2064,14 @@ class Face(Mixin2D[TopoDS_Face]):
         cls,
         profile: Curve | Edge | Wire,
         path: Curve | Edge | Wire,
-        transition=Transition.TRANSFORMED,
+        *,
+        transition: Transition = Transition.TRANSFORMED,
+        frame: SweepFrame = SweepFrame.CORRECTED,
+        normal: VectorLike | None = None,
+        binormal: VectorLike | None = None,
+        support: Face | Shell | None = None,
+        guide: Edge | Wire | None = None,
+        tolerance: float = TOLERANCE,
     ) -> Face:
         """sweep
 
@@ -2077,6 +2083,21 @@ class Face(Mixin2D[TopoDS_Face]):
             path (Union[Curve,Edge,Wire]): the path to follow when sweeping
             transition (Transition, optional): handling of profile orientation at C1 path
                 discontinuities. Defaults to Transition.TRANSFORMED.
+            frame (SweepFrame, optional): how the profile is carried along the
+                path when none of ``normal``, ``binormal``, ``support`` and
+                ``guide`` is given. Defaults to SweepFrame.CORRECTED.
+            normal (VectorLike, optional): carry the profile without turning
+                it, as SweepFrame.FIXED does. Defaults to None.
+            binormal (VectorLike, optional): a direction the profile stays
+                upright against while it turns to follow the path.
+                Defaults to None.
+            support (Face | Shell, optional): a surface the path lies on, to
+                whose normal the profile keeps its angle. The path must be
+                made of Edges of the support. Defaults to None.
+            guide (Edge | Wire, optional): a second curve the profile turns
+                towards along the path. Defaults to None.
+            tolerance (float, optional): how closely the swept surface follows
+                the true sweep. Defaults to TOLERANCE.
 
         Raises:
             ValueError: Only 1 Edge allowed in profile & path
@@ -2098,14 +2119,75 @@ class Face(Mixin2D[TopoDS_Face]):
         profile = Wire([profile_edge])
         path = Wire([path_edge])
         builder = BRepOffsetAPI_MakePipeShell(path.wrapped)
+        # The profile is swept as placed: the kernel can only turn a profile
+        # onto the path when it lies in one plane, which a line does not
+        _set_sweep_mode(builder, path, frame, normal, binormal, support, guide)
         builder.Add(profile.wrapped, False, False)
         builder.SetTransitionMode(Shape._transModeDict[transition])
+        builder.SetTolerance(tolerance, tolerance, 1e-2)
         builder.Build()
         result = Face(builder.Shape())  # type: ignore[call-overload]
         if SkipClean.clean:
             result = result.clean()
 
         return result
+
+    @classmethod
+    def sweep_multi(
+        cls,
+        profiles: Iterable[Curve | Edge | Wire],
+        path: Curve | Edge | Wire,
+        *,
+        frame: SweepFrame = SweepFrame.CORRECTED,
+        normal: VectorLike | None = None,
+        binormal: VectorLike | None = None,
+        support: Face | Shell | None = None,
+        guide: Edge | Wire | None = None,
+        tolerance: float = TOLERANCE,
+    ) -> Face:
+        """Multi section sweep
+
+        Sweep through a sequence of 1D profiles following a path. The profiles
+        and the path must each be composed of only 1 Edge.
+
+        Args:
+            profiles (Iterable[Union[Curve, Edge, Wire]]): the objects to sweep through
+            path (Union[Curve, Edge, Wire]): the path to follow when sweeping
+            frame (SweepFrame, optional): how the profile is carried along the
+                path when none of ``normal``, ``binormal``, ``support`` and
+                ``guide`` is given. Defaults to SweepFrame.CORRECTED.
+            normal (VectorLike, optional): carry the profile without turning
+                it, as SweepFrame.FIXED does. Defaults to None.
+            binormal (VectorLike, optional): a direction the profile stays
+                upright against while it turns to follow the path.
+                Defaults to None.
+            support (Face | Shell, optional): a surface the path lies on, to
+                whose normal the profile keeps its angle. The path must be
+                made of Edges of the support. Defaults to None.
+            guide (Edge | Wire, optional): a second curve the profile turns
+                towards along the path. Defaults to None.
+            tolerance (float, optional): how closely the swept surface follows
+                the true sweep. Defaults to TOLERANCE.
+
+        Raises:
+            ValueError: Only 1 Edge allowed in profiles & path
+
+        Returns:
+            Face: resulting face, may be non-planar
+        """
+        profiles = list(profiles)
+        if any(len(curve.edges()) != 1 for curve in [*profiles, path]):
+            raise ValueError("Use Shell.sweep_multi for multi Edge objects")
+        return Shell.sweep_multi(
+            profiles,
+            path,
+            frame=frame,
+            normal=normal,
+            binormal=binormal,
+            support=support,
+            guide=guide,
+            tolerance=tolerance,
+        ).face()
 
     # ---- Instance Methods ----
 
@@ -3501,7 +3583,7 @@ class Shell(Mixin2D[TopoDS_Shell]):
         profile: Curve | Wire,
         angle: float,
         axis: Axis,
-    ) -> Face:
+    ) -> Shell:
         """sweep
 
         Revolve a 1D profile around an axis.
@@ -3526,7 +3608,14 @@ class Shell(Mixin2D[TopoDS_Shell]):
         cls,
         profile: Curve | Edge | Wire,
         path: Curve | Edge | Wire,
-        transition=Transition.TRANSFORMED,
+        *,
+        transition: Transition = Transition.TRANSFORMED,
+        frame: SweepFrame = SweepFrame.CORRECTED,
+        normal: VectorLike | None = None,
+        binormal: VectorLike | None = None,
+        support: Face | Shell | None = None,
+        guide: Edge | Wire | None = None,
+        tolerance: float = TOLERANCE,
     ) -> Shell:
         """sweep
 
@@ -3537,6 +3626,21 @@ class Shell(Mixin2D[TopoDS_Shell]):
             path (Union[Curve, Edge, Wire]): the path to follow when sweeping
             transition (Transition, optional): handling of profile orientation at C1 path
                 discontinuities. Defaults to Transition.TRANSFORMED.
+            frame (SweepFrame, optional): how the profile is carried along the
+                path when none of ``normal``, ``binormal``, ``support`` and
+                ``guide`` is given. Defaults to SweepFrame.CORRECTED.
+            normal (VectorLike, optional): carry the profile without turning
+                it, as SweepFrame.FIXED does. Defaults to None.
+            binormal (VectorLike, optional): a direction the profile stays
+                upright against while it turns to follow the path.
+                Defaults to None.
+            support (Face | Shell, optional): a surface the path lies on, to
+                whose normal the profile keeps its angle. The path must be
+                made of Edges of the support. Defaults to None.
+            guide (Edge | Wire, optional): a second curve the profile turns
+                towards along the path. Defaults to None.
+            tolerance (float, optional): how closely the swept surface follows
+                the true sweep. Defaults to TOLERANCE.
 
         Returns:
             Shell: resulting Shell, may be non-planar
@@ -3544,8 +3648,66 @@ class Shell(Mixin2D[TopoDS_Shell]):
         profile = Wire(profile.edges())
         path = Wire(Wire(path.edges()).order_edges())
         builder = BRepOffsetAPI_MakePipeShell(path.wrapped)
+        # The profile is swept as placed: the kernel can only turn a profile
+        # onto the path when it lies in one plane, which a line does not
+        _set_sweep_mode(builder, path, frame, normal, binormal, support, guide)
         builder.Add(profile.wrapped, False, False)
         builder.SetTransitionMode(Shape._transModeDict[transition])
+        builder.SetTolerance(tolerance, tolerance, 1e-2)
+        builder.Build()
+        result = Shell(TopoDS.Shell(builder.Shape()))
+        if SkipClean.clean:
+            result = result.clean()
+
+        return result
+
+    @classmethod
+    def sweep_multi(
+        cls,
+        profiles: Iterable[Curve | Edge | Wire],
+        path: Curve | Edge | Wire,
+        *,
+        frame: SweepFrame = SweepFrame.CORRECTED,
+        normal: VectorLike | None = None,
+        binormal: VectorLike | None = None,
+        support: Face | Shell | None = None,
+        guide: Edge | Wire | None = None,
+        tolerance: float = TOLERANCE,
+    ) -> Shell:
+        """Multi section sweep
+
+        Sweep through a sequence of 1D profiles following a path
+
+        Args:
+            profiles (Iterable[Union[Curve, Edge, Wire]]): the objects to sweep through
+            path (Union[Curve, Edge, Wire]): the path to follow when sweeping
+            frame (SweepFrame, optional): how the profile is carried along the
+                path when none of ``normal``, ``binormal``, ``support`` and
+                ``guide`` is given. Defaults to SweepFrame.CORRECTED.
+            normal (VectorLike, optional): carry the profile without turning
+                it, as SweepFrame.FIXED does. Defaults to None.
+            binormal (VectorLike, optional): a direction the profile stays
+                upright against while it turns to follow the path.
+                Defaults to None.
+            support (Face | Shell, optional): a surface the path lies on, to
+                whose normal the profile keeps its angle. The path must be
+                made of Edges of the support. Defaults to None.
+            guide (Edge | Wire, optional): a second curve the profile turns
+                towards along the path. Defaults to None.
+            tolerance (float, optional): how closely the swept surface follows
+                the true sweep. Defaults to TOLERANCE.
+
+        Returns:
+            Shell: resulting Shell, may be non-planar
+        """
+        path = Wire(Wire(path.edges()).order_edges())
+        builder = BRepOffsetAPI_MakePipeShell(path.wrapped)
+        # The profiles are swept as placed: the kernel can only turn a profile
+        # onto the path when it lies in one plane, which a line does not
+        _set_sweep_mode(builder, path, frame, normal, binormal, support, guide)
+        builder.SetTolerance(tolerance, tolerance, 1e-2)
+        for profile in profiles:
+            builder.Add(Wire(profile.edges()).wrapped, False, False)
         builder.Build()
         result = Shell(TopoDS.Shell(builder.Shape()))
         if SkipClean.clean:
@@ -3686,6 +3848,86 @@ def sort_wires_by_build_order(wire_list: list[Wire]) -> list[list[Wire]]:
         )
 
     return return_value
+
+
+def _frame_for_is_frenet(
+    is_frenet: bool, frame: SweepFrame, *orientation: object
+) -> SweepFrame:
+    """The frame the deprecated ``is_frenet`` of a sweep asks for, with the
+    warning that it is deprecated. To be removed with it in v1.0.0."""
+    warnings.warn(
+        "is_frenet is deprecated and will be removed in v1.0.0; "
+        "use frame=SweepFrame.FRENET instead",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    # as it always was, is_frenet gives way to normal, binormal and the others
+    if is_frenet and all(option is None for option in orientation):
+        return SweepFrame.FRENET
+    return frame
+
+
+def _set_sweep_mode(
+    builder: BRepOffsetAPI_MakePipeShell,
+    path: Wire | Edge,
+    frame: SweepFrame,
+    normal: VectorLike | None,
+    binormal: VectorLike | None,
+    support: Face | Shell | None,
+    guide: Edge | Wire | None,
+) -> bool:
+    """Tell a sweep how to carry its section along the path.
+
+    Returns whether a planar section is to be turned to face ``normal``.
+    """
+    if isinstance(binormal, Shape):
+        raise TypeError(
+            "binormal is a direction; pass the Edge or Wire the section is to "
+            "follow as guide"
+        )
+    given = [
+        name
+        for name, value in (
+            ("normal", normal),
+            ("binormal", binormal),
+            ("support", support),
+            ("guide", guide),
+        )
+        if value is not None
+    ]
+    if len(given) > 1:
+        raise ValueError(
+            f"Only one of normal, binormal, support and guide can be given, "
+            f"not {' and '.join(given)}"
+        )
+    if given and frame not in (
+        (SweepFrame.CORRECTED, SweepFrame.FIXED)
+        if normal is not None
+        else (SweepFrame.CORRECTED,)
+    ):
+        raise ValueError(f"{given[0]} can't be combined with frame={frame!r}")
+
+    if normal is not None:
+        coordinate_system = gp_Ax2()
+        coordinate_system.SetLocation(path.start_point().to_pnt())
+        coordinate_system.SetDirection(Vector(normal).to_dir())
+        builder.SetMode(coordinate_system)
+        return True
+    if binormal is not None:
+        builder.SetMode(Vector(binormal).to_dir())
+    elif support is not None:
+        if not builder.SetMode(support.wrapped):
+            raise ValueError(
+                "The path doesn't lie on support: every Edge of the path must "
+                "be an Edge of the support, as one selected from it is"
+            )
+    elif guide is not None:
+        builder.SetMode(Wire(guide.edges()).wrapped, True)
+    elif frame == SweepFrame.FIXED:
+        builder.SetMode(gp_Ax2())
+    else:
+        builder.SetMode(frame == SweepFrame.FRENET)
+    return False
 
 
 def _coplanar_pair(edge: Edge, sheet: Shape) -> tuple[Face, Face] | None:
