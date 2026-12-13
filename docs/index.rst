@@ -86,7 +86,7 @@ Help and support
 Ask for help in the `build123d channel on Discord
 <https://discord.com/invite/Bj9AQPsCfx>`_ (shared with CadQuery), or start a
 discussion on `GitHub Discussions
-<https://github.com/gumyr/build123d/discussions>`_.
+<https://github.com/build123d/build123d/discussions>`_.
 
 #################
 Table Of Contents
