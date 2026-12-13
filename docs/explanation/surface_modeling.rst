@@ -125,7 +125,9 @@ For a surface that curves in two directions, there are further methods of
       - a closed boundary, with optional points for the surface to pass
         through
     * - :meth:`Face.make_surface_patch <topology.Face.make_surface_patch>`
-      - a boundary, with constraints on how it meets its neighbours
+      - a boundary, with constraints on how it meets its neighbours; the
+        :func:`~operations_part.patch_surface` operation finds the
+        neighbours itself, as :ref:`surface_patch` shows
     * - :meth:`Face.make_surface_from_curves <topology.Face.make_surface_from_curves>`
       - two curves, joined by a ruled surface
     * - :meth:`Face.make_gordon_surface <topology.Face.make_gordon_surface>`

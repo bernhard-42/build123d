@@ -31,6 +31,7 @@ the reasoning behind how build123d works see the
     offsetting_faces.rst
     sweeping.rst
     motion_interference.rst
+    surface_patch.rst
     assemblies.rst
     joints.rst
     packing.rst

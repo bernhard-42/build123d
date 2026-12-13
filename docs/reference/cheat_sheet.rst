@@ -116,8 +116,10 @@ Cheat Sheet
             | :func:`~operations_part.extrude`
             | :func:`~operations_generic.fillet`
             | :func:`~operations_part.loft`
+            | :func:`~operations_part.make_solid`
             | :func:`~operations_generic.mirror`
             | :func:`~operations_generic.offset`
+            | :func:`~operations_part.patch_surface`
             | :func:`~operations_part.project_to_shape`
             | :func:`~operations_part.revolve`
             | :func:`~operations_generic.scale`

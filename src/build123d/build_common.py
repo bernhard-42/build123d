@@ -200,9 +200,11 @@ operations_apply_to = {
     "make_brake_formed": ["BuildPart"],
     "make_face": ["BuildSketch"],
     "make_hull": ["BuildSketch"],
+    "make_solid": ["BuildPart"],
     "mirror": ["BuildPart", "BuildSketch", "BuildLine", "BuildSheet"],
     "miter": ["BuildSheet"],
     "offset": ["BuildPart", "BuildSketch", "BuildLine"],
+    "patch_surface": ["BuildPart"],
     # project is deprecated in favour of project_to_plane and project_to_shape
     "project": ["BuildPart", "BuildSketch", "BuildLine"],
     "project_to_plane": ["BuildSketch", "BuildLine"],

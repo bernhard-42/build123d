@@ -36,7 +36,15 @@ from itertools import cycle, permutations, starmap
 
 from typing_extensions import deprecated
 
-from build123d.build_enums import GeomType, Hit, Mode, Until, Kind, Side
+from build123d.build_enums import (
+    ContinuityLevel,
+    GeomType,
+    Hit,
+    Mode,
+    Until,
+    Kind,
+    Side,
+)
 from build123d.build_part import BuildPart
 from build123d.geometry import TOLERANCE, Axis, Plane, Vector, VectorLike
 from build123d.sheet_utils import SheetMetalParameters, material_offsets
@@ -416,6 +424,66 @@ def loft(
     return Part(Compound([new_solid]).wrapped)._made_by(ShapeHistory.of(new_solid))
 
 
+def make_solid(
+    faces: Face | Iterable[Face] | None = None,
+    clean: bool = True,
+    mode: Mode = Mode.ADD,
+) -> Part:
+    """Part Operation: make_solid
+
+    Create a solid from faces that form a single closed shell.
+
+    Args:
+        faces (Face | Iterable[Face], optional): Faces defining the boundary of
+            the solid. If not provided, pending faces from the active BuildPart
+            context are used.
+        clean (bool, optional): Remove extraneous internal structure. Defaults
+            to True.
+        mode (Mode, optional): Combination mode. Defaults to Mode.ADD.
+
+    Raises:
+        ValueError: No faces were provided or the faces don't form a closed shell.
+
+    Returns:
+        Part: A part containing the new solid.
+    """
+    context: BuildPart | None = BuildPart._get_context("make_solid")
+
+    if faces is not None:
+        input_faces = list(flatten_sequence(faces))
+    elif context is not None:
+        input_faces = context.pending_faces
+    else:
+        input_faces = []
+
+    if not input_faces:
+        raise ValueError("No faces provided")
+    if not all(isinstance(face, Face) for face in input_faces):
+        raise ValueError("All objects must be faces")
+    validate_inputs(context, "make_solid", input_faces)
+
+    try:
+        shell = Shell(input_faces)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Faces do not form a single closed shell") from error
+    if not shell.is_manifold:
+        raise ValueError("Faces do not form a closed shell")
+
+    new_solid = Solid(shell)
+    if not new_solid.is_valid:
+        raise ValueError("Faces do not form a valid solid")
+
+    if context is not None:
+        context._add_to_context(new_solid, clean=clean, mode=mode)
+        if faces is None:
+            context.pending_faces = []
+            context.pending_face_planes = []
+    elif clean:
+        new_solid = new_solid.clean()
+
+    return Part(Compound([new_solid]).wrapped)
+
+
 @deprecated("make_brake_formed() is deprecated; use BuildSheet instead.")
 def make_brake_formed(
     thickness: float,
@@ -530,6 +598,99 @@ def make_brake_formed(
         new_solid = new_solid.clean()
 
     return Part(Compound([new_solid]).wrapped)._made_by(ShapeHistory.of(new_solid))
+
+
+def patch_surface(
+    hole: Wire | ShapeList[Edge],
+    continuity: ContinuityLevel,
+    *,
+    surface_points: Iterable[VectorLike] | None = None,
+    support: Face | Iterable[Face] | None = None,
+    mode: Mode = Mode.ADD,
+) -> Face:
+    """Part Operation: patch_surface
+
+    Create a surface patch across a hole, meeting one support face along each
+    edge of the hole at the given continuity. In Builder mode, the resulting face
+    is added to the pending faces unless ``mode`` is ``Mode.PRIVATE``.
+
+    The faces to match are those given as ``support``. Without it they are the
+    builder's pending faces, or outside a builder the faces of the object the
+    hole's edges were selected from. Each edge of the hole must be on exactly one
+    of them. An edge selected from a Solid is between two of its faces, so there
+    the faces to match must be given.
+
+    Args:
+        hole (Wire | ShapeList[Edge]): Edges defining the hole boundary.
+        continuity (ContinuityLevel): Continuity level between the patch and support
+            faces.
+        surface_points (Iterable[VectorLike], optional): Points used to refine the
+            patch surface. Defaults to None.
+        support (Face | Iterable[Face], optional): Faces the patch is to match, one
+            for each edge of the hole. Defaults to None.
+        mode (Mode, optional): combination mode. Defaults to Mode.ADD.
+
+    Raises:
+        ValueError: An edge of the hole is on none of the faces to match.
+        ValueError: An edge of the hole is on more than one of the faces to match.
+
+    Returns:
+        Face: Surface patch spanning the hole.
+    """
+    context: BuildPart | None = BuildPart._get_context("patch_surface")
+    validate_inputs(context, "patch_surface", hole)
+
+    hole_edges = hole.edges()
+    if support is not None:
+        faces = [support] if isinstance(support, Face) else list(support)
+    elif context is not None and context.pending_faces:
+        faces = list(context.pending_faces)
+    else:
+        parents = {
+            id(edge.topo_parent): edge.topo_parent
+            for edge in hole_edges
+            if edge.topo_parent is not None
+        }
+        faces = [face for parent in parents.values() for face in parent.faces()]
+
+    # Each face's own copy of its edges, found by the shape they share. A
+    # builder's pending faces are relocated copies of the faces they came from,
+    # so an edge of the hole and its face's copy can differ as objects though
+    # they are one edge in one place.
+    on_faces: dict[object, list[tuple[Edge, Face]]] = {}
+    for face in faces:
+        for edge in face.edges():
+            on_faces.setdefault(edge.wrapped.TShape(), []).append((edge, face))
+
+    constraints: list[tuple[Edge, Face, ContinuityLevel]] = []
+    for hole_edge in hole_edges:
+        matches = [
+            (edge, face)
+            for edge, face in on_faces.get(hole_edge.wrapped.TShape(), [])
+            if edge.location == hole_edge.location
+        ]
+        if not matches:
+            raise ValueError(
+                "An edge of the hole is on none of the faces to match: select the "
+                "hole's edges from those faces or give the faces as support"
+            )
+        if len(matches) > 1:
+            raise ValueError(
+                f"An edge of the hole is on {len(matches)} of the faces to match: "
+                "give the ones to match as support"
+            )
+        # The face is paired with its own copy of the edge: the kernel cannot
+        # build a patch from an edge the face does not hold
+        constraints.append((*matches[0], continuity))
+
+    patch = Face.make_surface_patch(
+        constraints,
+        point_constraints=surface_points,
+    )
+    if context is not None:
+        context._add_to_context(patch, mode=mode)
+
+    return patch
 
 
 @deprecated(

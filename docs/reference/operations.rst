@@ -2,7 +2,7 @@
 Operations
 ##########
 
-Operations are functions that take objects as inputs and transform them into new objects. For example, a 2D Sketch can be extruded to create a 3D Part. All operations are Python functions which can be applied using both the Algebra and Builder APIs. It's important to note that objects created by operations are not affected by ``Locations``, meaning their position is determined solely by the input objects used in the operation.
+Operations are functions that take objects as inputs and transform them into new objects. For example, a 2D Sketch can be extruded to create a 3D Part. Unless noted in their reference, operations can be applied using both the Algebra and Builder APIs. It's important to note that objects created by operations are not affected by ``Locations``, meaning their position is determined solely by the input objects used in the operation.
 
 Here are a couple ways to use :func:`~operations_part.extrude`, in Builder and Algebra mode:
 
@@ -60,9 +60,13 @@ BuildPart and Algebra Part.
 +----------------------------------------------+------------------------------------+----+----+----+----+-----------------------------------------+
 | :func:`~operations_sketch.make_hull`         | Create Convex Hull from Edges      |    |    | ✓  |    |                                         |
 +----------------------------------------------+------------------------------------+----+----+----+----+-----------------------------------------+
+| :func:`~operations_part.make_solid`          | Create a Solid from closed Faces   |    |    |    | ✓  | :ref:`surface_patch`                    |
++----------------------------------------------+------------------------------------+----+----+----+----+-----------------------------------------+
 | :func:`~operations_generic.mirror`           | Mirror about Plane                 |    | ✓  | ✓  | ✓  | :ref:`tutorial_beyond_extrude`          |
 +----------------------------------------------+------------------------------------+----+----+----+----+-----------------------------------------+
 | :func:`~operations_generic.offset`           | Inset or outset Shape              |    | ✓  | ✓  | ✓  | :ref:`tutorial_beyond_extrude`          |
++----------------------------------------------+------------------------------------+----+----+----+----+-----------------------------------------+
+| :func:`~operations_part.patch_surface`       | Create a surface patch             |    |    |    | ✓  | :ref:`surface_patch`                    |
 +----------------------------------------------+------------------------------------+----+----+----+----+-----------------------------------------+
 | :func:`~operations_generic.project_to_plane` | Project points, lines, Faces or a  | ✓  | ✓  | ✓  |    |                                         |
 |                                              | solid's silhouette onto a plane    |    |    |    |    |                                         |
@@ -134,8 +138,10 @@ Reference
 .. autofunction:: operations_part.make_brake_formed
 .. autofunction:: operations_sketch.make_face
 .. autofunction:: operations_sketch.make_hull
+.. autofunction:: operations_part.make_solid
 .. autofunction:: operations_generic.mirror
 .. autofunction:: operations_generic.offset
+.. autofunction:: operations_part.patch_surface
 .. autofunction:: operations_generic.project
 .. autofunction:: operations_generic.project_to_plane
 .. autofunction:: operations_part.project_to_shape
