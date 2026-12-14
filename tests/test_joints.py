@@ -161,6 +161,32 @@ class TestRevoluteJoint(DirectApiTestCase):
 
         self.assertVectorAlmostEquals(p2.location.orientation, (0, 0, 67.5), 6)
 
+    def test_revolute_joint_angle_reference_off_the_z_axis(self):
+        """The attached joint keeps its z on the hinge axis and its x on the
+        angle reference turned by the angle, whichever way the axis points in
+        the part's frame"""
+        for label, base, axis, reference in (
+            ("tilted axis", Box(1, 1, 1), Axis((1, 2, 3), (1, 0, 1)), (0, 1, 0)),
+            (
+                "rotated part",
+                Rotation(25, -40, 70) * Box(1, 1, 1),
+                Axis((1, 2, 3), (0, 0, 1)),
+                (1, 0, 0),
+            ),
+        ):
+            with self.subTest(label):
+                hinge = RevoluteJoint("hinge", base, axis, angle_reference=reference)
+                pin = RigidJoint(
+                    "pin", Box(1, 1, 1), Location((0.5, 0.2, -0.3), (10, 20, 30))
+                )
+                hinge.attach(pin, angle=35)
+                turned = Vector(reference).rotate(Axis((0, 0, 0), axis.direction), 35)
+                self.assertVectorAlmostEquals(pin.location.position, (1, 2, 3), 6)
+                self.assertVectorAlmostEquals(
+                    pin.location.z_axis.direction, axis.direction, 6
+                )
+                self.assertVectorAlmostEquals(pin.location.x_axis.direction, turned, 6)
+
     def test_revolute_joint_absolute_locations(self):
         b1 = Box(10, 10, 1)
         b2 = Box(5, 5, 1)

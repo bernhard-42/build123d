@@ -403,9 +403,12 @@ class RevoluteJoint(Joint):
         # Avoid strange rotations when angle is zero by using 360 instead
         angle_degrees = 360.0 if angle_degrees == 0.0 else angle_degrees
         if self._angle_reference_provided:
-            rotation = Location(
+            # angle_reference and relative_axis are both in the part's frame, so
+            # the joint frame is built there directly rather than composed with
+            # the axis's own orientation, which would turn it a second time
+            joint_frame = Location(
                 Plane(
-                    origin=(0, 0, 0),
+                    origin=self.relative_axis.position,
                     x_dir=self.angle_reference.rotate(
                         self.relative_axis, angle_degrees
                     ),
@@ -413,10 +416,8 @@ class RevoluteJoint(Joint):
                 )
             )
         else:
-            rotation = Rotation(0, 0, angle_degrees)
-        return (
-            self.relative_axis.location * rotation * other.relative_location.inverse()
-        )
+            joint_frame = self.relative_axis.location * Rotation(0, 0, angle_degrees)
+        return joint_frame * other.relative_location.inverse()
 
 
 class LinearJoint(Joint):
