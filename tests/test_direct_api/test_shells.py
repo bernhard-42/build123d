@@ -217,6 +217,15 @@ class TestShells(unittest.TestCase):
         outer_vol = 3 * 12 * 7
         self.assertAlmostEqual(thick.volume, outer_vol - inner_vol)
 
+        # A shell that offsets into several pieces
+        cone = Solid.make_cone(5, 1, 10)
+        lid = [
+            cone.faces().filter_by(GeomType.CONE)[0],
+            cone.faces().sort_by(Axis.Z)[-1],
+        ]
+        with self.assertRaisesRegex(RuntimeError, "is a Compound, not a Solid"):
+            Solid.thicken(Shell(lid), -4)
+
     def test_location_at(self):
         shell = Solid.make_cylinder(1, 2).shell()
         top_center = shell.location_at((0, 0, 2))

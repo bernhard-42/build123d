@@ -2666,6 +2666,7 @@ class Solid(Mixin3D[TopoDS_Solid]):
 
         Raises:
             RuntimeError: Opencascade internal failures
+            RuntimeError: the result is not a single Solid
 
         Returns:
             Solid: The resulting Solid object
@@ -2706,6 +2707,12 @@ class Solid(Mixin3D[TopoDS_Solid]):
             raise RuntimeError(
                 "Error applying thicken to given surface"
                 + offset_failure_reason(offset_builder)
+            )
+        # A shell can offset into an open shell or into several pieces
+        if thickened.ShapeType() != ta.TopAbs_SOLID:
+            raise RuntimeError(
+                "Error applying thicken to given surface: the result is a "
+                f"{type(Shape.cast(thickened)).__name__}, not a Solid"
             )
 
         return Solid(TopoDS.Solid(thickened))

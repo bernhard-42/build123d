@@ -1763,6 +1763,45 @@ class TestThicken(unittest.TestCase):
         )
         self.assertAlmostEqual(part.volume, 4.711747154435256, 5)
 
+    def test_thicken_shell(self):
+        box = Box(10, 10, 10)
+        top = box.faces().sort_by(Axis.Z)[-1]
+        sides = box.faces().filter_by(Axis.Z, reverse=True)
+
+        # A Shell is thickened whole, which fills the corner between its faces
+        corner = thicken(Shell([top, sides.sort_by(Axis.X)[-1]]), amount=1)
+        self.assertEqual(len(corner.solids()), 1)
+        self.assertAlmostEqual(corner.volume, 210, 5)
+
+        # Loose faces that share an edge and face the same way are joined too
+        loose = [top, sides.sort_by(Axis.X)[-1]]
+        self.assertAlmostEqual(thicken(loose, amount=1).volume, 210, 5)
+        with BuildPart() as pending:
+            add(loose)
+            thicken(amount=1)
+        self.assertAlmostEqual(pending.part.volume, 210, 5)
+
+        # Joining would turn the reversed face over, so each face is thickened
+        opposed = thicken([top, -loose[1]], amount=1)
+        self.assertAlmostEqual(opposed.volume, 200, 5)
+        self.assertAlmostEqual(opposed.bounding_box().max.X, 5, 5)
+
+        # both applies to one face at a time
+        self.assertAlmostEqual(thicken(loose, amount=1, both=True).volume, 390, 5)
+
+        # Thickened whole this tube is not valid, so each face is thickened
+        tube = thicken(Shell(sides), amount=-6)
+        self.assertTrue(tube.is_valid)
+        self.assertAlmostEqual(tube.volume, 1000, 5)
+
+        # Thickened whole this comes back in pieces, so each face is thickened
+        cone = Solid.make_cone(5, 1, 10)
+        lid = [
+            cone.faces().filter_by(GeomType.CONE)[0],
+            cone.faces().sort_by(Axis.Z)[-1],
+        ]
+        self.assertEqual(len(thicken(Shell(lid), amount=-4).solids()), 2)
+
     def test_no_amount(self):
         with self.assertRaisesRegex(ValueError, "An amount must be provided"):
             thicken(Rectangle(1, 1).face())

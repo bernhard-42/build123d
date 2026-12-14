@@ -1072,6 +1072,12 @@ def thicken(
 
     Create a solid(s) from a potentially non planar face(s) by thickening along the normals.
 
+    Faces that share edges, such as those of a Shell, are thickened together,
+    which fills the corners where they meet. Each face is thickened on its own,
+    and the pieces joined, when that does not give one valid solid, when the
+    faces do not all face the same way across the edges they share, or when
+    ``normal_override`` or ``both`` is used.
+
     Args:
         to_thicken: Face, Sketch, or sheet Shell to thicken. Defaults to pending
             sheets or faces in Builder mode.
@@ -1160,18 +1166,54 @@ def thicken(
     else:
         assert amount is not None
         logger.info("%d face(s) to thicken", len(to_thicken_faces))
-        for face in to_thicken_faces:
-            face_normal = (
-                normal_override if normal_override is not None else face.normal_at()
-            )
-            for direction in [1, -1] if both else [1]:
-                new_solids.append(
-                    Solid.thicken(
-                        face,
-                        depth=amount,
-                        normal_override=Vector(face_normal) * direction,
-                    )
+        # Faces that share edges are thickened as one shell. Sewing them turns
+        # over a face that does not face the way its neighbours do, which would
+        # move its material to the other side, so the faces are only joined
+        # when every one of them comes back facing as it did. normal_override
+        # and both apply to one face at a time.
+        groups = [ShapeList([face]) for face in to_thicken_faces]
+        sewn = (
+            Face.sew_faces(to_thicken_faces)
+            if normal_override is None and not both and len(to_thicken_faces) > 1
+            else []
+        )
+        if any(len(group) > 1 for group in sewn):
+            facing = {}
+            for face in to_thicken_faces:
+                point = face.interior_point()
+                facing[tuple(round(v, 6) for v in point)] = face.normal_at(point)
+            sewn_faces = [face for group in sewn for face in group]
+            unturned = len(sewn_faces) == len(facing) == len(to_thicken_faces)
+            for face in sewn_faces:
+                point = face.interior_point()
+                normal = facing.get(tuple(round(v, 6) for v in point))
+                if normal is None or face.normal_at(point).dot(normal) <= 0:
+                    unturned = False
+            if unturned:
+                groups = sewn
+
+        for group in groups:
+            whole = None
+            if len(group) > 1:
+                try:
+                    whole = Solid.thicken(Shell(group), depth=amount)
+                except RuntimeError:
+                    pass
+            if whole is not None and whole.is_valid:
+                new_solids.append(whole)
+                continue
+            for face in group:
+                face_normal = (
+                    normal_override if normal_override is not None else face.normal_at()
                 )
+                for direction in [1, -1] if both else [1]:
+                    new_solids.append(
+                        Solid.thicken(
+                            face,
+                            depth=amount,
+                            normal_override=Vector(face_normal) * direction,
+                        )
+                    )
 
     if context is not None:
         context._add_to_context(
