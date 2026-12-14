@@ -104,6 +104,7 @@ from nanocct.BRepExtrema import BRepExtrema_DistShapeShape
 from nanocct.BRepGProp import BRepGProp, BRepGProp_Face
 from nanocct.BRepIntCurveSurface import BRepIntCurveSurface_Inter
 from nanocct.BRepMesh import BRepMesh_IncrementalMesh
+from nanocct.BRepOffset import BRepOffset_Error, BRepOffset_MakeOffset
 from nanocct.BRepPrimAPI import BRepPrimAPI_MakeHalfSpace
 from nanocct.BRepTools import BRepTools
 from nanocct.gce import gce_MakeLin
@@ -5072,6 +5073,49 @@ def get_top_level_topods_shapes(
             first_level_shapes.append(current_shape)
 
     return first_level_shapes
+
+
+def offset_failure_reason(builder: BRepOffset_MakeOffset) -> str:
+    """Why the kernel's offset builder failed, to end an error message with
+
+    Args:
+        builder (BRepOffset_MakeOffset): the builder, after it has run
+
+    Returns:
+        str: ": " and the reason the builder recorded with the kernel's name for
+        it, or an empty string when it recorded none
+    """
+    reasons = {
+        BRepOffset_Error.BRepOffset_BadNormalsOnGeometry: (
+            "a surface has no normal at some point"
+        ),
+        BRepOffset_Error.BRepOffset_C0Geometry: (
+            "a surface or edge has a crease in it, a smoother one may offset"
+        ),
+        BRepOffset_Error.BRepOffset_CannotExtentEdge: (
+            "an offset edge could not be extended to meet the next one"
+        ),
+        BRepOffset_Error.BRepOffset_CannotFuseVertices: (
+            "the offset vertices could not be merged"
+        ),
+        BRepOffset_Error.BRepOffset_CannotTrimEdges: (
+            "the offset faces could not be trimmed against each other"
+        ),
+        BRepOffset_Error.BRepOffset_MixedConnectivity: (
+            "an edge is convex along part of its length and concave along the rest"
+        ),
+        BRepOffset_Error.BRepOffset_NotConnectedShell: (
+            "the faces do not form one connected shell"
+        ),
+        BRepOffset_Error.BRepOffset_NullOffset: "the offset distance is zero",
+        BRepOffset_Error.BRepOffset_UnknownError: (
+            "the kernel gave no specific reason"
+        ),
+        BRepOffset_Error.BRepOffset_UserBreak: "the operation was interrupted",
+    }
+    error = builder.Error()
+    reason = reasons.get(error)
+    return f": {reason} ({error.name})" if reason else ""
 
 
 def shapetype(obj: TopoDS_Shape | None) -> TopAbs_ShapeEnum:

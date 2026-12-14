@@ -1012,6 +1012,22 @@ class TestSolidThicken(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Error applying thicken"):
                 Solid.thicken(Face.make_rect(1, 1), 1)
 
+    def test_offset_failure_gives_the_kernel_reason(self):
+        # A degree 1 surface with a ridge along it, which the kernel refuses
+        # to offset, and a distance of zero
+        points = [
+            [Vector(x, y, 3 if y == 5 else 2) for y in (0, 5, 10)] for x in (0, 5, 10)
+        ]
+        creased = Face.make_surface_from_array_of_points(points, min_deg=1, max_deg=1)
+        with self.assertRaisesRegex(RuntimeError, "crease.*BRepOffset_C0Geometry"):
+            Solid.thicken(creased, 0.5)
+        with self.assertRaisesRegex(ValueError, "crease.*BRepOffset_C0Geometry"):
+            creased.offset(0.5)
+        with self.assertRaisesRegex(RuntimeError, "crease.*BRepOffset_C0Geometry"):
+            Solid.extrude(creased, (0, 0, -2)).offset_3d([], 0.5)
+        with self.assertRaisesRegex(RuntimeError, "zero.*BRepOffset_NullOffset"):
+            Solid.make_box(1, 1, 1).offset_3d([], 0)
+
     def test_null_kernel_result_raises(self):
         # Issue #1516: the kernel can report success and return a null shape,
         # on which any method segfaults; each offset path raises instead

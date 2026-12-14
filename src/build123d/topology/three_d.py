@@ -165,6 +165,7 @@ from .shape_core import (
     ShapeList,
     downcast,
     get_top_level_topods_shapes,
+    offset_failure_reason,
     shapetype,
     unwrap_topods_compound,
     _make_topods_compound_from_shapes,
@@ -547,6 +548,7 @@ class Mixin3D(Shape[TOPODS]):
         if shell_shape.IsNull():
             raise RuntimeError(
                 "hollow Error, an alternative kind may resolve this error"
+                + offset_failure_reason(shell_builder.MakeOffset())
             )
 
         if faces:
@@ -823,12 +825,14 @@ class Mixin3D(Shape[TOPODS]):
         except (StdFail_NotDone, Standard_Failure) as err:
             raise RuntimeError(
                 "offset Error, an alternative kind may resolve this error"
+                + offset_failure_reason(offset_builder.MakeOffset())
             ) from err
         # The kernel can report success and still hand back a null shape, and
         # any method on a null shape is a segfault
         if offset_occt_solid.IsNull():
             raise RuntimeError(
                 "offset Error, an alternative kind may resolve this error"
+                + offset_failure_reason(offset_builder.MakeOffset())
             )
 
         if offset_occt_solid.ShapeType() == ta.TopAbs_SOLID:
@@ -2692,11 +2696,17 @@ class Solid(Mixin3D[TopoDS_Solid]):
         try:
             thickened = offset_builder.Shape()
         except StdFail_NotDone as err:
-            raise RuntimeError("Error applying thicken to given surface") from err
+            raise RuntimeError(
+                "Error applying thicken to given surface"
+                + offset_failure_reason(offset_builder)
+            ) from err
         # The kernel can report success and still hand back a null shape, and
         # any method on a null shape is a segfault
         if thickened.IsNull():
-            raise RuntimeError("Error applying thicken to given surface")
+            raise RuntimeError(
+                "Error applying thicken to given surface"
+                + offset_failure_reason(offset_builder)
+            )
 
         return Solid(TopoDS.Solid(thickened))
 

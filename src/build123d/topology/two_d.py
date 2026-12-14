@@ -184,6 +184,7 @@ from .shape_core import (
     _topods_face_normal_at,
     downcast,
     get_top_level_topods_shapes,
+    offset_failure_reason,
     shapetype,
 )
 from .silhouette import (
@@ -781,7 +782,10 @@ class Mixin2D(ABC, Shape[TOPODS]):
         offset_builder.MakeOffsetShape()
         offset_shape = offset_builder.Shape()
         if offset_shape is None or offset_shape.IsNull():
-            raise ValueError(f"Unable to offset {type(self).__name__} by {amount}")
+            raise ValueError(
+                f"Unable to offset {type(self).__name__} by {amount}"
+                + offset_failure_reason(offset_builder)
+            )
 
         result = Mixin2D.cast(offset_shape)
         # The builder always returns a Shell; a Face offsets to a single face
