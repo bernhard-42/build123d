@@ -333,6 +333,14 @@ class ExportersValidationTestCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid unit"):
             ExportSVG(unit=Unit.M)
 
+    def test_dxf_linetype_size(self):
+        """A DASHED dash is half an inch, in the units of the drawing."""
+        for unit, dash in ((Unit.MM, 12.7), (Unit.IN, 0.5)):
+            dxf = ExportDXF(unit=unit)
+            dxf.add_layer("dashed", line_type=LineType.DASHED)
+            pattern = dxf._document.linetypes.get("DASHED").pattern_tags.compile()
+            self.assertAlmostEqual(pattern[0], dash, 5)
+
     def test_dxf_unknown_linetype(self):
         dxf = ExportDXF()
         with self.assertRaisesRegex(ValueError, "Unknown linetype `NOT_A_LINETYPE`"):

@@ -163,7 +163,16 @@ class AutoNameEnum(Enum):
 
 
 class LineType(AutoNameEnum):
-    """Line Types"""
+    """The dash pattern of the lines on a layer of an exported drawing
+
+    ``CONTINUOUS`` is a solid line. ``BORDER``, ``CENTER``, ``DASHDOT``,
+    ``DASHED``, ``DIVIDE``, ``DOT``, ``HIDDEN`` and ``PHANTOM`` are the ANSI
+    line types; each has a variant ending in ``2`` at about half the size and
+    one ending in ``X2`` at twice the size. The names starting with ``ISO_``
+    are the line types of ISO 128.
+
+    The value of a member is the name the line type is given in a DXF file.
+    """
 
     CONTINUOUS = auto()
 
@@ -281,7 +290,12 @@ class Export2D:
     DEFAULT_LINE_WEIGHT = 0.09
     DEFAULT_LINE_TYPE = LineType.CONTINUOUS
 
-    # Define the line types.
+    #: The pattern of every line type, as ``(description, pattern)`` under the
+    #: value of its :class:`LineType` member. The description is the one
+    #: written to a DXF file. The pattern is a list of lengths in tenths of an
+    #: inch: the length of one repeat, then the parts of that repeat in order,
+    #: where a positive number is a dash, a negative number is a gap and zero
+    #: is a dot.
     LINETYPE_DEFS = {
         LineType.CONTINUOUS.value: ("Solid", [0.0]),
         LineType.BORDER.value: (
@@ -438,7 +452,8 @@ class Export2D:
         ),
     }
 
-    # Scale factor to convert from linetype units (1/10 inch).
+    #: What a length in :attr:`LINETYPE_DEFS`, in tenths of an inch, is
+    #: multiplied by to give that length in each unit.
     LTYPE_SCALE = {
         Unit.IN: 0.1,
         Unit.FT: 0.1 / 12,
@@ -520,10 +535,12 @@ class ExportDXF(Export2D):
         self._non_planar_point_count = 0
         if unit not in self._UNITS_LOOKUP:
             raise ValueError(f"unit `{unit.name}` not supported.")
+        # Like the line type files of CAD programs, the patterns are written
+        # in millimetres to a metric drawing and in inches to any other.
         if unit in ExportDXF.METRIC_UNITS:
             self._linetype_scale = Export2D.LTYPE_SCALE[Unit.MM]
         else:
-            self._linetype_scale = 1
+            self._linetype_scale = Export2D.LTYPE_SCALE[Unit.IN]
         self._document = new_dxf(
             dxfversion=version,
             units=self._UNITS_LOOKUP[unit],

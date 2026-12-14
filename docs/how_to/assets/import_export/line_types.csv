@@ -1,0 +1,40 @@
+Line type,Name in a DXF file,Pattern,Repeats every
+``CONTINUOUS``,``CONTINUOUS``,solid,
+``BORDER``,``BORDER``,"0.5, -0.25, 0.5, -0.25, 0, -0.25",1.75 in
+``BORDER2``,``BORDER2``,"0.25, -0.125, 0.25, -0.125, 0, -0.125",0.875 in
+``BORDERX2``,``BORDERX2``,"1, -0.5, 1, -0.5, 0, -0.5",3.5 in
+``CENTER``,``CENTER``,"1.25, -0.25, 0.25, -0.25",2 in
+``CENTER2``,``CENTER2``,"0.75, -0.125, 0.125, -0.125",1.125 in
+``CENTERX2``,``CENTERX2``,"2.5, -0.5, 0.5, -0.5",4 in
+``DASHDOT``,``DASHDOT``,"0.5, -0.25, 0, -0.25",1 in
+``DASHDOT2``,``DASHDOT2``,"0.25, -0.125, 0, -0.125",0.5 in
+``DASHDOTX2``,``DASHDOTX2``,"1, -0.5, 0, -0.5",2 in
+``DASHED``,``DASHED``,"0.5, -0.25",0.75 in
+``DASHED2``,``DASHED2``,"0.25, -0.125",0.375 in
+``DASHEDX2``,``DASHEDX2``,"1, -0.5",1.5 in
+``DIVIDE``,``DIVIDE``,"0.5, -0.25, 0, -0.25, 0, -0.25",1.25 in
+``DIVIDE2``,``DIVIDE2``,"0.25, -0.125, 0, -0.125, 0, -0.125",0.625 in
+``DIVIDEX2``,``DIVIDEX2``,"1, -0.5, 0, -0.5, 0, -0.5",2.5 in
+``DOT``,``DOT``,"0, -0.25",0.25 in
+``DOT2``,``DOT2``,"0, -0.125",0.125 in
+``DOTX2``,``DOTX2``,"0, -0.5",0.5 in
+``HIDDEN``,``HIDDEN``,"0.25, -0.125",0.375 in
+``HIDDEN2``,``HIDDEN2``,"0.125, -0.0625",0.1875 in
+``HIDDENX2``,``HIDDENX2``,"0.5, -0.25",0.75 in
+``PHANTOM``,``PHANTOM``,"1.25, -0.25, 0.25, -0.25, 0.25, -0.25",2.5 in
+``PHANTOM2``,``PHANTOM2``,"0.625, -0.125, 0.125, -0.125, 0.125, -0.125",1.25 in
+``PHANTOMX2``,``PHANTOMX2``,"2.5, -0.5, 0.5, -0.5, 0.5, -0.5",5 in
+``ISO_DASH``,``ACAD_ISO02W100``,"12, -3",15 mm
+``ISO_DASH_SPACE``,``ACAD_ISO03W100``,"12, -18",30 mm
+``ISO_LONG_DASH_DOT``,``ACAD_ISO04W100``,"24, -3, 0, -3",30 mm
+``ISO_LONG_DASH_DOUBLE_DOT``,``ACAD_ISO05W100``,"24, -3, 0, -3, 0, -3",33 mm
+``ISO_LONG_DASH_TRIPLE_DOT``,``ACAD_ISO06W100``,"24, -3, 0, -3, 0, -3, 0, -3",36 mm
+``ISO_DOT``,``ACAD_ISO07W100``,"0, -3",3 mm
+``ISO_LONG_DASH_SHORT_DASH``,``ACAD_ISO08W100``,"24, -3, 6, -3",36 mm
+``ISO_LONG_DASH_DOUBLE_SHORT_DASH``,``ACAD_ISO09W100``,"24, -3, 6, -3, 6, -3",45 mm
+``ISO_DASH_DOT``,``ACAD_ISO10W100``,"12, -3, 0, -3",18 mm
+``ISO_DOUBLE_DASH_DOT``,``ACAD_ISO11W100``,"12, -3, 12, -3, 0, -3",33 mm
+``ISO_DASH_DOUBLE_DOT``,``ACAD_ISO12W100``,"12, -3, 0, -3, 0, -3",21 mm
+``ISO_DOUBLE_DASH_DOUBLE_DOT``,``ACAD_ISO13W100``,"12, -3, 12, -3, 0, -3, 0, -3",36 mm
+``ISO_DASH_TRIPLE_DOT``,``ACAD_ISO14W100``,"12, -3, 0, -3, 0, -3, 0, -3",24 mm
+``ISO_DOUBLE_DASH_TRIPLE_DOT``,``ACAD_ISO15W100``,"12, -3, 12, -3, 0, -3, 0, -3, 0, -3",39 mm

@@ -299,34 +299,50 @@ before version 1.0.0.
 Line types
 ==========
 
-ANSI (American National Standards Institute) and ISO (International Organization for 
-Standardization) standards both define line types in drawings used in DXF and SVG
-exported drawings:
+The ``line_type`` of a layer sets the dash pattern of everything drawn on
+it. It is a member of :class:`~exporters.LineType`:
 
-* ANSI Standards:
-   * ANSI/ASME Y14.2 - "Line Conventions and Lettering" is the standard that defines 
-     line types, line weights, and line usage in engineering drawings in the United States.
-
-* ISO Standards:
-   * ISO 128 - "Technical drawings -- General principles of presentation" is the ISO 
-     standard that covers the general principles of technical drawing presentation, 
-     including line types and line conventions.
-   * ISO 13567 - "Technical product documentation (TPD) -- Organization and naming of 
-     layers for CAD" provides guidelines for the organization and naming of layers in 
-     Computer-Aided Design (CAD) systems, which may include line type information.
-
-These standards help ensure consistency and clarity in technical drawings, making it 
-easier for engineers, designers, and manufacturers to communicate and interpret the 
-information presented in the drawings.
-
-The line types used by the 2D Exporters are defined by the :class:`~exporters.LineType` 
-Enum and are shown in the following diagram:
+* ``CONTINUOUS``, a solid line and the default;
+* the eight ANSI line types ``BORDER``, ``CENTER``, ``DASHDOT``, ``DASHED``,
+  ``DIVIDE``, ``DOT``, ``HIDDEN`` and ``PHANTOM``, each with a variant ending
+  in ``2`` at about half the size and one ending in ``X2`` at twice the size;
+* the fourteen line types of ISO 128, with names starting ``ISO_``.
 
 .. image:: /how_to/assets/import_export/line_types.svg
     :align: center
 
-.. image:: /how_to/assets/import_export/line_types.svg
-    :align: center
+A layer is given its line type together with its line weight, the width of
+the line in millimetres:
+
+.. literalinclude:: /how_to/import_export.py
+    :language: build123d
+    :start-after: [line_types]
+    :end-before: [line_types]
+
+How long the dashes come out depends on the exporter, and decides whether
+a pattern can be seen at all:
+
+* **In an SVG the pattern grows with the line weight**, which is how
+  ISO 128 defines it. A dash of ``ISO_DASH`` is twelve line weights long:
+  2.16 mm on the ``Hidden`` layer above, 1.08 mm at the default weight of
+  0.09 mm. The scale of the drawing does not change it. The picture above is
+  drawn at 0.5 mm so that the patterns can be told apart; at the default
+  weight they have the same shape at less than a fifth of the size. A pattern too
+  fine to see wants a heavier line or the ``X2`` variant.
+* **In a DXF the pattern has one size**, whatever the line weight. In a
+  millimetre drawing a dash of ``ISO_DASH`` is 12 mm long and one of
+  ``DASHED`` is 12.7 mm, half an inch. That is coarse for a small part: the
+  ``2`` variants are the place to start, and a CAD program scales every
+  pattern in a drawing together with its line type scale, ``LTSCALE``.
+
+``ExportSVG`` draws a dot as a dash with no length and a round end, which a
+browser shows as a round dot. Some programs draw nothing for it, so the
+exporter's ``dot_length`` makes a dot very slightly long by default,
+:class:`~exporters.DotLength`\ ``.INKSCAPE_COMPAT``. Use ``TRUE_DOT`` for a
+file that only browsers will show, and ``QCAD_IMPERIAL`` to match the longer
+dots QCAD draws.
+
+:ref:`line_types_reference` lists the lengths in each pattern.
 
 ******************************
 Bring in a model or a mesh

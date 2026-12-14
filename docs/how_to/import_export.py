@@ -35,6 +35,8 @@ license:
 import os
 import tempfile
 
+import ezdxf
+
 from build123d import *
 
 home = os.getcwd()
@@ -228,6 +230,49 @@ drawing.write("plate.dxf")
 # [dxf]
 
 assert abs(outline.area - (60 * 40 - Circle(8).area)) < 1e-6
+
+# ---------------------------------------------------------------------------
+# line types and line weights
+# ---------------------------------------------------------------------------
+
+# [line_types]
+drawing = ExportSVG(scale=100 / max_dimension)
+drawing.add_layer("Visible", line_weight=0.35)
+drawing.add_layer("Hidden", line_type=LineType.ISO_DASH, line_weight=0.18)
+drawing.add_shape(visible, layer="Visible")
+drawing.add_shape(hidden, layer="Hidden")
+drawing.write("panel_weights.svg")
+
+drawing = ExportDXF(unit=Unit.MM)
+drawing.add_layer("Cut", line_weight=0.35)
+drawing.add_layer("Centre", line_type=LineType.CENTER2, line_weight=0.18)
+drawing.add_shape(outline, layer="Cut")
+drawing.add_shape(Line((-35, 0), (35, 0)), layer="Centre")
+drawing.write("plate_centre.dxf")
+# [line_types]
+
+# in an SVG a dash is as many line weights long as its pattern says: twelve
+# for ISO_DASH, with a gap of three, whatever the scale of the drawing
+with open("panel_weights.svg", encoding="utf-8") as svg_file:
+    svg_text = svg_file.read()
+on_paper = 100 / max_dimension
+dash, gap = (
+    float(length) * on_paper
+    for length in svg_text.split('stroke-dasharray="')[1].split('"')[0].split()
+)
+assert abs(dash - 12 * 0.18) < 1e-4 and abs(gap - 3 * 0.18) < 1e-4
+
+# in a DXF the pattern has one size, whatever the line weight
+written = {
+    line_type.dxf.name: line_type.pattern_tags.compile()
+    for line_type in ezdxf.readfile("plate_centre.dxf").linetypes
+}
+assert [round(length, 3) for length in written["CENTER2"]] == [
+    19.05,
+    3.175,
+    3.175,
+    3.175,
+]
 
 # ---------------------------------------------------------------------------
 # bring a drawing in

@@ -15,10 +15,34 @@ The exporters and importers. :ref:`import_export` shows how they are used.
 .. autoclass:: exporters.ExportSVG
 
 .. autoclass:: exporters.Export2D
+    :exclude-members: LINETYPE_DEFS
 
-.. autoclass:: exporters.LineType
+.. _line_types_reference:
 
-.. autoclass:: exporters.DotLength
+Line types
+==========
+
+.. autoclass:: exporters.LineType()
+    :no-members:
+
+:ref:`import_export` has a picture of each line type. A pattern below is one
+repeat of the line: a positive number is a dash of that length, a negative
+number is a gap and ``0`` is a dot. The lengths are in inches for the ANSI
+line types and in millimetres for the ISO ones, where they are those of a
+line 1 mm wide.
+
+.. csv-table::
+    :file: /how_to/assets/import_export/line_types.csv
+    :header-rows: 1
+    :widths: 32 20 34 14
+
+The set of line types is fixed: a layer takes a ``LineType`` member, so there
+is no way to select a pattern of your own.
+
+.. autoattribute:: exporters.Export2D.LINETYPE_DEFS
+    :no-value:
+
+.. autoclass:: exporters.DotLength()
 
 ************
 3D exporters
