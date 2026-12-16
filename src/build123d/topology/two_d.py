@@ -480,10 +480,25 @@ class Mixin2D(ABC, Shape[TOPODS]):
     #     """faces - all the faces in this Shape"""
     #     return Shape.get_shape_list(self, "Face")
 
+    @deprecated(
+        "find_intersection_points is deprecated; use "
+        "intersect(axis).vertices().sort_by(axis) instead."
+    )
     def find_intersection_points(
         self, other: Axis, tolerance: float = TOLERANCE
     ) -> list[tuple[Vector, Vector]]:
         """Find point and normal at intersection
+
+        .. deprecated::
+            Use ``shape.intersect(axis).vertices().sort_by(axis)`` for the
+            points in order along the axis. Where the normals are needed as well,
+            intersect the faces one at a time::
+
+                [
+                    (v, f.normal_at(v))
+                    for f in shape.faces()
+                    for v in f.intersect(axis).vertices()
+                ]
 
         Return both the point(s) and normal(s) of the intersection of the axis and the shape
 

@@ -615,6 +615,9 @@ class BuildLineTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             IntersectingLine((0, 10), (1, 1), l3)
+        # lying along the other line is not meeting it at a point
+        with self.assertRaises(ValueError):
+            IntersectingLine((-5, -5), (1, 1), l3)
 
     def test_intersecting_line_is_deprecated(self):
         """IntersectingLine still works but warns; PolarLine makes the same line."""

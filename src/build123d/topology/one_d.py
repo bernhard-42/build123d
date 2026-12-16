@@ -3308,12 +3308,21 @@ class Edge(Mixin1D[TopoDS_Edge]):
 
         return locations
 
+    @deprecated(
+        "find_intersection_points is deprecated; use intersect instead, or "
+        "self_intersections for where an edge crosses itself."
+    )
     def find_intersection_points(
         self, other: Axis | Edge | None = None, tolerance: float = TOLERANCE
     ) -> ShapeList[Vector]:
         """find_intersection_points
 
         Determine the points where a 2D edge crosses itself or another 2D edge
+
+        .. deprecated::
+            Use :meth:`intersect` instead, which gives a Vertex for each point
+            and an Edge where the two overlap, or :meth:`self_intersections`
+            for where an edge crosses itself.
 
         Args:
             other (Axis | Edge): curve to compare with
@@ -3435,12 +3444,14 @@ class Edge(Mixin1D[TopoDS_Edge]):
             max_range = 360 * (ceil(tan_curve_bbox.max.Y / 360))
 
             # Create a horizontal line for each 360 cycle and intercept it
-            intercept_pnts: list[Vector] = []
+            intercepts: list[Vertex] = []
             for i in range(min_range, max_range + 1, 360):
                 line = Edge.make_line((0, angle + i, 0), (100, angle + i, 0))
-                intercept_pnts.extend(tan_curve.find_intersection_points(line))
+                intercepts.extend(
+                    i for i in tan_curve.intersect(line) if isinstance(i, Vertex)
+                )
 
-            u_values = [p.X for p in intercept_pnts]
+            u_values = [v.X for v in intercepts]
 
         return u_values
 
@@ -3996,6 +4007,47 @@ class Edge(Mixin1D[TopoDS_Edge]):
         else:
             topods_edge = TopoDS.Edge(self.wrapped.Reversed())
         return self._copied(lambda _: topods_edge, keep_history=False)
+
+    def self_intersections(self, tolerance: float = TOLERANCE) -> ShapeList[Vertex]:
+        """self_intersections
+
+        Find the points where this edge crosses itself. An edge whose ends meet,
+        such as a circle, does not cross itself there.
+
+        Args:
+            tolerance (float, optional): the precision of computing the points.
+                Defaults to TOLERANCE.
+
+        Raises:
+            ValueError: the edge does not lie in a plane
+
+        Returns:
+            ShapeList[Vertex]: the crossing points, empty if there are none
+        """
+        if self.is_empty:
+            return ShapeList()
+        plane = self.common_plane()
+        if plane is None:
+            raise ValueError("Self intersections need an edge that lies in a plane")
+        surface = BRep_Tool.Surface_s(BRepBuilderAPI_MakeFace(plane.wrapped).Face())
+        curve, first, last = BRep_Tool.CurveOnPlane_s(
+            self.wrapped, surface, TopLoc_Location()
+        )
+        # Only the part of the curve that the edge covers
+        trimmed = Geom2d_TrimmedCurve(curve, first, last)
+        intersector = Geom2dAPI_InterCurveCurve(trimmed, tolerance).Intersector()
+        crossings: ShapeList[Vertex] = ShapeList()
+        for i in range(intersector.NbPoints()):
+            crossing = intersector.Point(i + 1)
+            start, end = sorted((crossing.ParamOnFirst(), crossing.ParamOnSecond()))
+            if start - first < TOLERANCE and last - end < TOLERANCE:
+                continue  # where the ends of a closed edge meet
+            value = crossing.Value()
+            point = plane.from_local_coords(Vector(value.X(), value.Y()))
+            # A crossing where the ends meet is found from each of them
+            if all((point - Vector(v)).length > TOLERANCE for v in crossings):
+                crossings.append(Vertex(point))
+        return crossings
 
     def to_analytic(self, tolerance: float = TOLERANCE) -> Edge:
         """to_analytic

@@ -2388,9 +2388,15 @@ class Shape(NodeMixin, Generic[TOPODS]):
             )
             if surface_normal.length < TOLERANCE:
                 projection_axis = Axis(path_position, shape_center - path_position)
-                surface_point, surface_normal = self.find_intersection_points(
-                    projection_axis
-                )[0]
+                toward_center = projection_axis.direction
+                contacts = [
+                    (Vector(contact).dot(toward_center), Vector(contact), target_face)
+                    for target_face in target_faces
+                    for contact in target_face.intersect(projection_axis).vertices()
+                ]
+                contacts.sort(key=lambda contact: contact[0])
+                _, surface_point, contact_face = contacts[0]
+                surface_normal = contact_face.normal_at(surface_point)
             surface_normal = surface_normal.normalized()
             # Stand the face clear of the surface before projecting it back. A
             # face that touches the target leaves it to rounding whether the

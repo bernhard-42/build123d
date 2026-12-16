@@ -1969,7 +1969,10 @@ class IntersectingLine(BaseEdgeObject):
         axis = Axis(start, direction)
 
         intersection_pnts = [
-            i for edge in other.edges() for i in edge.find_intersection_points(axis)
+            Vector(i)
+            for edge in other.edges()
+            for i in edge.intersect(axis)
+            if isinstance(i, Vertex)
         ]
         if not intersection_pnts:
             raise ValueError("No intersections found")

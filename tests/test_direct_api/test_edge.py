@@ -173,33 +173,62 @@ class TestEdge(unittest.TestCase):
             Edge.make_line((0, 0), (1, 1)).arc_center
 
     def test_find_intersection_points(self):
+        """Deprecated, but to give what it always has until it is removed"""
+
+        def points(edge, *args):
+            with self.assertWarnsRegex(DeprecationWarning, "use intersect instead"):
+                return edge.find_intersection_points(*args)
+
         circle = Edge.make_circle(1)
         line = Edge.make_line((0, -2), (0, 2))
-        crosses = circle.find_intersection_points(line)
+        crosses = points(circle, line)
+        self.assertEqual(len(crosses), 2)
         for target, actual in zip([(0, 1, 0), (0, -1, 0)], crosses):
+            self.assertIsInstance(actual, Vector)
             self.assertAlmostEqual(actual, target, 5)
 
         with self.assertRaises(ValueError):
-            circle.find_intersection_points(Edge.make_line((0, 0, -1), (0, 0, 1)))
-        with self.assertRaises(ValueError):
-            circle.find_intersection_points(Edge.make_line((0, 0, -1), (0, 0, 1)))
+            points(circle, Edge.make_line((0, 0, -1), (0, 0, 1)))
 
         self_intersect = Edge.make_spline([(-3, 2), (3, -2), (4, 0), (3, 2), (-3, -2)])
-        self.assertAlmostEqual(
-            self_intersect.find_intersection_points()[0],
-            (-2.6861636507066047, 0, 0),
-            5,
-        )
+        crosses = points(self_intersect)
+        self.assertIsInstance(crosses[0], Vector)
+        self.assertAlmostEqual(crosses[0], (-2.6861636507066047, 0, 0), 5)
         line = Edge.make_line((1, -2), (1, 2))
-        crosses = line.find_intersection_points(Axis.X)
-        self.assertAlmostEqual(crosses[0], (1, 0, 0), 5)
+        self.assertAlmostEqual(points(line, Axis.X)[0], (1, 0, 0), 5)
 
         with self.assertRaises(ValueError):
-            line.find_intersection_points(Plane.YZ)
+            points(line, Plane.YZ)
 
         circle.wrapped = None
         with self.assertRaises(ValueError):
-            circle.find_intersection_points(line)
+            points(circle, line)
+
+    def test_self_intersections(self):
+        crossed = Edge.make_spline([(-3, 2), (3, -2), (4, 0), (3, 2), (-3, -2)])
+        for plane in (Plane.XY, Plane((1, 2, 3), z_dir=(1, 1, 1))):
+            with self.subTest(plane=plane):
+                crossings = (plane * crossed).self_intersections()
+                self.assertEqual(len(crossings), 1)
+                self.assertIsInstance(crossings[0], Vertex)
+                expected = plane.from_local_coords(Vector(-2.6861636507, 0, 0))
+                self.assertAlmostEqual(Vector(crossings[0]), expected, 5)
+
+        # the part of the curve before it comes back to cross itself
+        self.assertEqual(crossed.trim(0, 0.5).self_intersections(), [])
+        # a closed edge crosses itself in the middle, not where its ends meet
+        points = [(2, 1), (0, 0), (-2, -1), (-2, 1), (0, 0), (2, -1)]
+        for first in (0, 1):  # from the end of a loop, and from the crossing
+            with self.subTest(first=points[first]):
+                eight = Edge.make_spline(points[first:] + points[:first], periodic=True)
+                self.assertTrue(eight.is_closed)
+                crossings = eight.self_intersections()
+                self.assertEqual(len(crossings), 1)
+                self.assertAlmostEqual(Vector(crossings[0]), (0, 0, 0), 5)
+        self.assertEqual(Edge.make_circle(1).self_intersections(), [])
+        self.assertEqual(Edge().self_intersections(), [])
+        with self.assertRaisesRegex(ValueError, "lies in a plane"):
+            Edge.make_helix(1, 3, 1).self_intersections()
 
     # def test_intersections_tolerance(self):
 

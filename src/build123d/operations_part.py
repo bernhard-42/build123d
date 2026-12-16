@@ -746,12 +746,12 @@ def project_workplane(
     # Project a point off the origin to find the projected x direction
     screen = Face.make_rect(1e9, 1e9, plane=workplane)
     x_dir_point_axis = Axis(origin + x_dir, projection_dir)
-    projection = screen.find_intersection_points(x_dir_point_axis)
+    projection = screen.intersect(x_dir_point_axis).vertices()
     if not projection:
         raise ValueError("x_dir perpendicular to projection_dir")
 
     # Set the workplane's x direction
-    workplane_x_dir = projection[0][0] - workplane_origin
+    workplane_x_dir = Vector(projection[0]) - workplane_origin
     workplane.x_dir = workplane_x_dir
 
     return workplane

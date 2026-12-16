@@ -1149,9 +1149,9 @@ class Solid(Mixin3D[TopoDS_Solid]):
         start = face.interior_point()
         inward = Axis(start, -face.normal_at(start))
         beyond = [
-            point
-            for point, _ in self.find_intersection_points(inward)
-            if (point - start).dot(inward.direction) > TOLERANCE
+            Vector(vertex)
+            for vertex in self.intersect(inward).vertices().sort_by(inward)
+            if (Vector(vertex) - start).dot(inward.direction) > TOLERANCE
         ]
         if not beyond:
             raise RuntimeError("Unable to find a point inside the solid")

@@ -131,9 +131,22 @@ class TestSolid(unittest.TestCase):
         within = pipe.interior_point()
         self.assertAlmostEqual(math.hypot(within.X, within.Y), 4.5, 5)
 
-        with patch.object(Solid, "find_intersection_points", return_value=[]):
+        with patch.object(Solid, "intersect", return_value=ShapeList()):
             with self.assertRaisesRegex(RuntimeError, "point inside"):
                 pipe.interior_point()
+
+    def test_find_intersection_points(self):
+        """Deprecated, but to give what it always has until it is removed"""
+        with self.assertWarnsRegex(DeprecationWarning, "use intersect"):
+            hits = Solid.make_box(2, 2, 2).find_intersection_points(
+                Axis((1, 1, 0), (0, 0, -1))
+            )
+        self.assertEqual(len(hits), 2)
+        for hit, expected in zip(
+            hits, [((1, 1, 2), (0, 0, 1)), ((1, 1, 0), (0, 0, -1))]
+        ):
+            for actual, target in zip(hit, expected):
+                self.assertAlmostEqual(actual, target, 5)
 
     def test_an_open_shell_is_refused(self):
         """A shell that is not closed encloses nothing, so there is no solid
