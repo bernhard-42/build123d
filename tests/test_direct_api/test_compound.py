@@ -33,7 +33,7 @@ from pathlib import Path
 from build123d.build_common import GridLocations, PolarLocations
 from build123d.build_enums import Align, CenterOf, Mode
 from build123d.build_part import BuildPart
-from build123d.geometry import Location, Plane, Pos
+from build123d.geometry import Location, Plane, Pos, Vector
 from build123d.objects_part import BasePartObject, Box
 from build123d.operations_generic import insert
 from build123d.objects_sketch import Circle
@@ -111,6 +111,35 @@ class TestCompound(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             test_compound.center(CenterOf.GEOMETRY)
+
+    def test_center_of_mass_by_density(self):
+        light = Box(10, 10, 10)
+        light.material = "aluminum"
+        heavy = Pos(20, 0, 0) * Box(10, 10, 10)
+        heavy.material = "mild_steel"
+        ratio = heavy.material.material.density / (
+            light.material.material.density + heavy.material.material.density
+        )
+        pair = Compound(children=[light, heavy])
+        self.assertAlmostEqual(pair.center(), (20 * ratio, 0, 0), 5)
+
+        # The parts are found where a moved, nested assembly has put them, a
+        # part with no volume is left out and a material is inherited
+        pair.move(Location((0, 0, 100), (0, 0, 90)))
+        steel = Compound(children=[Pos(0, -40, 0) * Box(10, 10, 10)])
+        steel.material = "mild_steel"
+        top = Compound(children=[pair, steel, Circle(5)])
+        top.move(Location((500, 0, 0), (90, 0, 0)))
+        solids = top.solids().sort_by(lambda s: s.center().Z)
+        masses = [s.volume * d for s, d in zip(solids, (ratio, 1 - ratio, ratio))]
+        expected = sum(
+            (s.center() * m for s, m in zip(solids, masses)), Vector()
+        ) / sum(masses)
+        self.assertAlmostEqual(top.center(), expected, 5)
+
+        # Without a material on every part, mass is taken as volume
+        mixed = Compound(children=[Box(10, 10, 10), heavy])
+        self.assertAlmostEqual(mixed.center(), (10, 0, 0), 5)
 
     def test_triad(self):
         triad = Compound.make_triad(10)

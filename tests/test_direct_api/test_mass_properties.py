@@ -28,8 +28,8 @@ license:
 
 import unittest
 from build123d.objects_part import Box, Cylinder, Sphere
-from build123d.topology import Solid
-from build123d.geometry import Align, Axis
+from build123d.topology import Compound, Solid
+from build123d.geometry import Align, Axis, Location, Pos
 from build123d import Sphere, Align, Axis
 from math import pi
 
@@ -124,6 +124,64 @@ class TestMassProperties(unittest.TestCase):
         )
         self.assertAlmostEqual(
             cylinder.radius_of_gyration(Axis.Z), expected_radius_z, places=5
+        )
+
+
+class TestMassPropertiesWithMaterial(unittest.TestCase):
+    """With materials the mass properties are in grams and millimetres."""
+
+    def setUp(self):
+        self.light = Box(10, 10, 10)
+        self.light.material = "aluminum"
+        self.heavy = Pos(20, 0, 0) * Box(10, 10, 10)
+        self.heavy.material = "mild_steel"
+
+    def test_single_part(self):
+        moment = self.light.mass() * 10**2 / 6
+        self.assertAlmostEqual(self.light.matrix_of_inertia[0][0], moment, 5)
+        self.assertAlmostEqual(self.light.principal_properties[0][1], moment, 5)
+        self.assertAlmostEqual(
+            self.heavy.static_moments[0], 20 * self.heavy.mass(), places=5
+        )
+        # a ratio, so the same as without a material
+        self.assertAlmostEqual(
+            self.light.radius_of_gyration(Axis.Z), (10**2 / 6) ** 0.5, 5
+        )
+
+    def test_assembly(self):
+        pair = Compound(children=[self.light, self.heavy])
+        light, heavy = self.light.mass(), self.heavy.mass()
+        mass = light + heavy
+        about_x = mass * 10**2 / 6
+        about_z = about_x + light * heavy / mass * 20**2  # parallel axes
+
+        matrix = pair.matrix_of_inertia
+        self.assertAlmostEqual(matrix[0][0], about_x, 4)
+        self.assertAlmostEqual(matrix[2][2], about_z, 4)
+        moments = sorted(moment for _, moment in pair.principal_properties)
+        for moment, expected in zip(moments, (about_x, about_z, about_z)):
+            self.assertAlmostEqual(moment, expected, 4)
+        self.assertAlmostEqual(
+            pair.radius_of_gyration(Axis.Z),
+            ((about_x + heavy * 20**2) / mass) ** 0.5,
+            5,
+        )
+
+        # The parts are measured where a moved assembly has put them
+        pair.move(Location((5, 6, 7), (0, 0, 90)))
+        self.assertAlmostEqual(pair.matrix_of_inertia[0][0], about_z, 4)
+        for moment, center in zip(pair.static_moments, pair.center()):
+            self.assertAlmostEqual(moment / pair.mass(), center, 5)
+
+    def test_some_parts_without_material(self):
+        bare = Box(10, 10, 10)
+        mixed = Compound(children=[bare, self.heavy])
+        for name in ("matrix_of_inertia", "principal_properties", "static_moments"):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "density"):
+                getattr(mixed, name)
+        # by volume, as the center is
+        self.assertAlmostEqual(
+            mixed.radius_of_gyration(Axis.Z), (10**2 / 6 + 20**2 / 2) ** 0.5, 5
         )
 
 

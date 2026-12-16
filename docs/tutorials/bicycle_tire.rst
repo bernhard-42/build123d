@@ -475,8 +475,9 @@ picks out.
 The tread and lettering add 8.2% to the volume of the tire and 8.8% to
 its moment of inertia. The moment grows faster because it counts each
 piece of material by the square of its distance from the axle, and the
-tread is all at the rim. These moments treat the shape as having a
-density of one, so it is their ratio that means something here.
+tread is all at the rim. Both moments are in grams times square
+millimetres. The smooth tire was not given a material of its own, but it
+is part of the whole tire and takes its rubber from there.
 
 Try a ``block_height`` of 5, or a ``tread_step`` of 4, and see how the
 three figures move.

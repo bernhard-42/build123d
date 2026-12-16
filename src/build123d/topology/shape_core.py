@@ -737,6 +737,12 @@ class Shape(NodeMixin, Generic[TOPODS]):
         describes the resistance of the shape to rotational motion around
         different axes.
 
+        With a material the matrix is in g·mm², each part counted at its own
+        density. Without one the density is taken as one, which gives mm⁵.
+
+        Raises:
+            ValueError: only some of the parts with volume have a material
+
         Returns:
             list[list[float]]: A 3×3 nested list representing the inertia matrix.
             The elements of the matrix are given as:
@@ -763,9 +769,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         if self.is_empty:
             return [[0.0, 0.0, 0.0] for _ in range(3)]
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
-        inertia_matrix = properties.MatrixOfInertia()
+        inertia_matrix = self._mass_properties().MatrixOfInertia()
         matrix = []
         for i in range(3):
             matrix.append([inertia_matrix.Value(i + 1, j + 1) for j in range(3)])
@@ -804,6 +808,12 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         Compute the principal moments of inertia and their corresponding axes.
 
+        With a material the moments are in g·mm², each part counted at its own
+        density. Without one the density is taken as one, which gives mm⁵.
+
+        Raises:
+            ValueError: only some of the parts with volume have a material
+
         Returns:
             list[tuple[Vector, float]]: A list of tuples, where each tuple contains:
             - A `Vector` representing the axis of inertia.
@@ -818,9 +828,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         """
         self._needs_geometry("principal axes")
 
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
-        principal_props = properties.PrincipalProperties()
+        principal_props = self._mass_properties().PrincipalProperties()
         principal_moments = principal_props.Moments()
         return [
             (Vector(principal_props.FirstAxisOfInertia()), principal_moments[0]),
@@ -847,6 +855,13 @@ class Shape(NodeMixin, Generic[TOPODS]):
         with respect to the mass distribution, providing insight into the
         center of mass and mass distribution of the shape.
 
+        With a material the moments are in g·mm, each part counted at its own
+        density, and dividing them by ``mass()`` gives the center of mass.
+        Without one the density is taken as one, which gives mm⁴.
+
+        Raises:
+            ValueError: only some of the parts with volume have a material
+
         Returns:
             tuple[float, float, float]: The static moments (Mx, My, Mz),
             where:
@@ -863,9 +878,7 @@ class Shape(NodeMixin, Generic[TOPODS]):
         if self.is_empty:
             return (0.0, 0.0, 0.0)
 
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
-        return properties.StaticMoments()
+        return self._mass_properties().StaticMoments()
 
     # ---- Class Methods ----
 
@@ -1627,6 +1640,60 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         return volume * density
 
+    def _mass_properties(self, or_by_volume: bool = False) -> GProp_GProps:
+        """The kernel's mass properties of this Shape, in grams and millimetres.
+
+        Each part with volume counts at the density of its material, its own or
+        one from the assembly it is in. When none has a material the density is
+        taken as one, so mass is volume.
+
+        Args:
+            or_by_volume (bool, optional): take mass as volume when only some
+                parts have a material, or when they weigh nothing, for a result
+                that is a ratio and so has no mass unit. Defaults to False.
+
+        Raises:
+            ValueError: only some of the parts with volume have a material
+        """
+        # Each part is measured where this Shape's own topology holds it, as
+        # children keep the positions they were attached with
+        parts: list[tuple[Shape, TopoDS_Shape, float | None]] = []
+        pending: list[tuple[Shape, TopoDS_Shape]] = [(self, self.wrapped)]
+        while pending:
+            node, placed = pending.pop()
+            members = list(TopoDS_Iterator(placed)) if node.children else []
+            if members and len(members) == len(node.children):
+                pending.extend(zip(node.children, members))
+            else:
+                material = node.material
+                density = material.material.density if material else None
+                parts.append((node, placed, density))
+
+        if any(density is not None for _, _, density in parts):
+            solid = [
+                (placed, density) for node, placed, density in parts if node.volume
+            ]
+            known = [
+                (placed, density) for placed, density in solid if density is not None
+            ]
+            if known and len(known) == len(solid):
+                # kg/m³ to g/mm³
+                scale = UNITS_PER_KILOGRAM[Unit.G] / UNITS_PER_METER[Unit.MM] ** 3
+                total = GProp_GProps()
+                for placed, density in known:
+                    if density:  # the kernel refuses a density of zero
+                        part = GProp_GProps()
+                        BRepGProp.VolumeProperties_s(placed, part)
+                        total.Add(part, density * scale)
+                if total.Mass() or not or_by_volume:
+                    return total
+            elif known and not or_by_volume:
+                raise ValueError("Shape's density is missing")
+
+        properties = GProp_GProps()
+        BRepGProp.VolumeProperties_s(self.wrapped, properties)
+        return properties
+
     def bounding_box(
         self, tolerance: float | None = None, optimal: bool = True
     ) -> BoundBox:
@@ -2373,12 +2440,13 @@ class Shape(NodeMixin, Generic[TOPODS]):
 
         Notes:
             - The radius of gyration is computed based on the shape’s mass properties.
+            - The parts of an assembly are weighted by density when every part with
+              volume has a material, otherwise by volume.
             - It is useful for evaluating structural stability and rotational behavior.
         """
         self._needs_geometry("radius of gyration")
 
-        properties = GProp_GProps()
-        BRepGProp.VolumeProperties_s(self.wrapped, properties)
+        properties = self._mass_properties(or_by_volume=True)
         return properties.RadiusOfGyration(axis.wrapped)
 
     def rotate(self, axis: Axis, angle: float, transform: bool = False) -> Self:
